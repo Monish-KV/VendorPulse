@@ -13,17 +13,30 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { AlertTriangle, ClipboardCheck, ShieldAlert, TrendingUp } from 'lucide-react';
+import { AlertTriangle, ArrowUpRight, ClipboardCheck, ShieldAlert, TrendingUp } from 'lucide-react';
 import { apiRequest } from '../api.ts';
 import type { WorkspaceTab } from '../types.ts';
-import { StarRatingDisplay, StatusIndicator, formatCurrency, formatUtcTimestamp } from './ui/Primitives.tsx';
+import {
+  ConfidenceTag,
+  StarRatingDisplay,
+  StatusIndicator,
+  TerminalSectionHeader,
+  formatCurrency,
+  formatUtcTimestamp,
+} from './ui/Primitives.tsx';
 
 interface CompanyDashboardPayload {
   metrics: {
     totalVendors: number;
+    highRiskVendorsCount: number;
+    avgVendorRiskScore: number;
+    activeContractsCount: number;
     activeProjects: number;
     completedProjects: number;
     delayedProjects: number;
+    overdueProjectsCount: number;
+    overdueMilestonesCount: number;
+    expiringComplianceCount: number;
     pendingApplications: number;
     expiringContracts: number;
     totalContractValue: number;
@@ -32,6 +45,7 @@ interface CompanyDashboardPayload {
     avgVendorRating: number;
     totalVendorReviews: number;
     openIncidents: number;
+    openIncidentsCount: number;
     activeCorrectiveActions: number;
     overdueCorrectiveActions: number;
   };
@@ -50,6 +64,8 @@ interface CompanyDashboardPayload {
     risk_score: number;
     risk_category: string;
     explanation: string;
+    dataCompletenessPercent?: number;
+    assessmentConfidence?: 'High' | 'Medium' | 'Low';
   }>;
   topVendors: Array<{
     id: number;
@@ -99,17 +115,28 @@ interface CompanyDashboardPayload {
 }
 
 const RISK_COLORS: Record<string, string> = {
-  'Low Risk': '#16A34A',
-  'Medium Risk': '#D97706',
-  'High Risk': '#DC2626',
+  'Low Risk': '#22C55E',
+  'Medium Risk': '#F59E0B',
+  'High Risk': '#EF4444',
 };
 
-const PROJECT_COLORS = ['#1D4ED8', '#16A34A', '#DC2626', '#64748B'];
+const PROJECT_COLORS = ['#22C55E', '#38BDF8', '#EF4444', '#71717A'];
+
+const TOOLTIP_STYLE = {
+  backgroundColor: '#0D0D0D',
+  border: '1px solid #262626',
+  borderRadius: '0px',
+  color: '#F5F5F5',
+  fontSize: '11px',
+  fontFamily: 'JetBrains Mono, monospace',
+};
 
 export default function CompanyDashboard({
   onNavigate,
+  onInspectVendor,
 }: {
   onNavigate: (tab: WorkspaceTab) => void;
+  onInspectVendor: (vendorId: number) => void;
 }) {
   const [data, setData] = useState<CompanyDashboardPayload | null>(null);
   const [loading, setLoading] = useState(true);
@@ -119,204 +146,248 @@ export default function CompanyDashboard({
     setLoading(true);
     apiRequest<CompanyDashboardPayload>('/api/dashboard/company')
       .then(setData)
-      .catch((e) => setError(e instanceof Error ? e.message : 'Failed to load company analytics.'))
+      .catch((e) => setError(e instanceof Error ? e.message : 'Failed to load company telemetry.'))
       .finally(() => setLoading(false));
   }, []);
 
   if (loading) {
     return (
       <div className="space-y-6">
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          {[1, 2, 3, 4].map((i) => (
-            <div key={i} className="h-24 bg-white border border-[#E2E8F0] rounded-lg animate-pulse" />
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          {[1, 2, 3, 4, 5, 6, 7, 8].map((i) => (
+            <div key={i} className="h-24 bg-[#0D0D0D] border border-[#262626] animate-pulse" />
           ))}
         </div>
-        <div className="h-72 bg-white border border-[#E2E8F0] rounded-lg animate-pulse" />
+        <div className="h-72 bg-[#0D0D0D] border border-[#262626] animate-pulse" />
       </div>
     );
   }
 
   if (error || !data) {
     return (
-      <div className="p-6 bg-red-50 border border-red-200 rounded-lg text-sm text-[#DC2626]">
-        {error || 'Unable to display company analytics.'}
+      <div className="p-5 bg-[#EF4444]/10 border border-[#EF4444]/50 font-mono text-xs text-[#EF4444]">
+        [ERROR] {error || 'Unable to load company analytics.'}
       </div>
     );
   }
 
   const m = data.metrics;
   const paymentSplitData = [
-    { name: 'Paid', amount: data.paymentAnalytics.paid },
-    { name: 'Outstanding', amount: data.paymentAnalytics.outstanding },
+    { name: 'PAID', amount: data.paymentAnalytics.paid },
+    { name: 'OUTSTANDING', amount: data.paymentAnalytics.outstanding },
   ];
 
   return (
     <div className="space-y-6">
-      {/* Header Banner */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-white border border-[#E2E8F0] rounded-lg px-6 py-4">
-        <div>
-          <p className="text-[11px] font-mono font-semibold uppercase tracking-wider text-[#1D4ED8]">
-            Enterprise Control Center · Portfolio Telemetry
-          </p>
-          <h2 className="text-lg font-bold text-[#0F172A] mt-0.5">
-            Company Governance, Risk Exposure &amp; Delivery Operations
-          </h2>
-        </div>
-        <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            onClick={() => onNavigate('risk')}
-            className="px-3.5 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-md transition-colors cursor-pointer whitespace-nowrap"
-          >
-            Risk Simulator &amp; Timeline
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('corrective')}
-            className="px-3.5 py-2 text-xs font-semibold text-[#0F172A] bg-[#F8FAFC] hover:bg-slate-100 border border-[#E2E8F0] rounded-md transition-colors cursor-pointer whitespace-nowrap"
-          >
-            Corrective Actions ({m.activeCorrectiveActions})
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('audit_logs')}
-            className="px-3.5 py-2 text-xs font-semibold text-[#0F172A] bg-[#F8FAFC] hover:bg-slate-100 border border-[#E2E8F0] rounded-md transition-colors cursor-pointer whitespace-nowrap"
-          >
-            Audit Ledger
-          </button>
-        </div>
-      </div>
+      <TerminalSectionHeader
+        prefix="> COMPANY // CONTROL_CENTER"
+        title="[00] PORTFOLIO RISK & OPERATIONS TELEMETRY"
+        subtitle="Real-time supplier exposure, contract liabilities, compliance expirations, overdue milestones, and remediation status."
+        actions={
+          <>
+            <button
+              type="button"
+              onClick={() => onNavigate('compare')}
+              className="px-3.5 py-2 font-mono text-xs font-bold text-black bg-[#22C55E] hover:bg-[#16A34A] transition-colors cursor-pointer"
+            >
+              COMPARE VENDORS
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('risk')}
+              className="px-3.5 py-2 font-mono text-xs font-semibold text-[#F5F5F5] bg-[#0D0D0D] hover:bg-[#171717] border border-[#262626] transition-colors cursor-pointer"
+            >
+              RISK ENGINE &amp; SIMULATOR
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('audit_logs')}
+              className="px-3.5 py-2 font-mono text-xs font-semibold text-[#F5F5F5] bg-[#0D0D0D] hover:bg-[#171717] border border-[#262626] transition-colors cursor-pointer"
+            >
+              AUDIT LEDGER
+            </button>
+          </>
+        }
+      />
 
-      {/* Executive KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-6 gap-4">
+      {/* Executive KPI Strip (8 Metrics per Command Center Spec) */}
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         <button
           type="button"
           onClick={() => onNavigate('vendors')}
-          className="bg-white border border-[#E2E8F0] rounded-lg p-4 text-left hover:border-[#1D4ED8] transition-colors cursor-pointer"
+          className="bg-[#0D0D0D] border border-[#262626] hover:border-[#22C55E] p-4 text-left transition-colors cursor-pointer"
         >
-          <p className="text-[11px] font-semibold uppercase tracking-wide text-[#64748B]">Vendors</p>
-          <p className="mt-1.5 text-2xl font-bold font-mono text-[#0F172A] tabular-nums">{m.totalVendors}</p>
-          <p className="mt-1 text-xs text-[#64748B] font-mono tabular-nums">
-            Avg {m.avgVendorRating > 0 ? `${m.avgVendorRating}/5` : '—'}
+          <p className="font-mono text-[10px] uppercase tracking-wider text-[#A1A1AA]">TOTAL_VENDORS</p>
+          <p className="mt-1.5 font-mono text-2xl font-bold text-[#F5F5F5] tabular-nums">{m.totalVendors}</p>
+          <p className="mt-1 font-mono text-[11px] text-[#A1A1AA] tabular-nums">
+            AVG RATING {m.avgVendorRating > 0 ? `${m.avgVendorRating}/5` : '—'}
           </p>
         </button>
 
         <button
           type="button"
-          onClick={() => onNavigate('projects')}
-          className="bg-white border border-[#E2E8F0] rounded-lg p-4 text-left hover:border-[#1D4ED8] transition-colors cursor-pointer"
+          onClick={() => onNavigate('risk')}
+          className="bg-[#0D0D0D] border border-[#262626] hover:border-[#22C55E] p-4 text-left transition-colors cursor-pointer"
         >
-          <p className="text-[11px] font-semibold uppercase tracking-wide text-[#64748B]">Projects</p>
-          <p className="mt-1.5 text-2xl font-bold font-mono text-[#0F172A] tabular-nums">
-            {m.activeProjects} <span className="text-sm font-normal text-[#64748B]">/ {m.completedProjects}</span>
+          <p className="font-mono text-[10px] uppercase tracking-wider text-[#A1A1AA]">HIGH_RISK_VENDORS</p>
+          <p
+            className={`mt-1.5 font-mono text-2xl font-bold tabular-nums ${
+              m.highRiskVendorsCount > 0 ? 'text-[#EF4444]' : 'text-[#22C55E]'
+            }`}
+          >
+            {m.highRiskVendorsCount}
           </p>
-          <p className={`mt-1 text-xs font-mono tabular-nums ${m.delayedProjects > 0 ? 'text-[#DC2626]' : 'text-[#16A34A]'}`}>
-            {m.delayedProjects} delayed
+          <p className="mt-1 font-mono text-[11px] text-[#A1A1AA] tabular-nums">
+            AVG PORTFOLIO SCORE: <span className="text-[#F5F5F5] font-semibold">{m.avgVendorRiskScore}/100</span>
           </p>
         </button>
 
         <button
           type="button"
           onClick={() => onNavigate('contracts')}
-          className="bg-white border border-[#E2E8F0] rounded-lg p-4 text-left hover:border-[#1D4ED8] transition-colors cursor-pointer"
+          className="bg-[#0D0D0D] border border-[#262626] hover:border-[#22C55E] p-4 text-left transition-colors cursor-pointer"
         >
-          <p className="text-[11px] font-semibold uppercase tracking-wide text-[#64748B]">Contract Exposure</p>
-          <p className="mt-1.5 text-xl font-bold font-mono text-[#0F172A] tabular-nums">
-            {formatCurrency(m.totalContractValue)}
-          </p>
-          <p className={`mt-1 text-xs font-mono tabular-nums ${m.expiringContracts > 0 ? 'text-[#D97706]' : 'text-[#64748B]'}`}>
-            {m.expiringContracts} expiring 7d
+          <p className="font-mono text-[10px] uppercase tracking-wider text-[#A1A1AA]">ACTIVE_CONTRACTS</p>
+          <p className="mt-1.5 font-mono text-2xl font-bold text-[#F5F5F5] tabular-nums">{m.activeContractsCount}</p>
+          <p className="mt-1 font-mono text-[11px] text-[#A1A1AA] tabular-nums">
+            EXPOSURE {formatCurrency(m.totalContractValue)}
           </p>
         </button>
 
         <button
           type="button"
           onClick={() => onNavigate('payments')}
-          className="bg-white border border-[#E2E8F0] rounded-lg p-4 text-left hover:border-[#1D4ED8] transition-colors cursor-pointer"
+          className="bg-[#0D0D0D] border border-[#262626] hover:border-[#22C55E] p-4 text-left transition-colors cursor-pointer"
         >
-          <p className="text-[11px] font-semibold uppercase tracking-wide text-[#64748B]">Outstanding Pay</p>
-          <p className="mt-1.5 text-xl font-bold font-mono text-[#D97706] tabular-nums">
+          <p className="font-mono text-[10px] uppercase tracking-wider text-[#A1A1AA]">OUTSTANDING_LEDGER</p>
+          <p className="mt-1.5 font-mono text-xl font-bold text-[#F59E0B] tabular-nums">
             {formatCurrency(m.outstandingPayments)}
           </p>
-          <p className="mt-1 text-xs font-mono text-[#16A34A] tabular-nums">
-            {formatCurrency(m.totalPaid)} paid
+          <p className="mt-1 font-mono text-[11px] text-[#22C55E] tabular-nums">
+            {formatCurrency(m.totalPaid)} SETTLED
+          </p>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('projects')}
+          className="bg-[#0D0D0D] border border-[#262626] hover:border-[#22C55E] p-4 text-left transition-colors cursor-pointer"
+        >
+          <p className="font-mono text-[10px] uppercase tracking-wider text-[#A1A1AA]">OVERDUE_PROJECTS</p>
+          <p
+            className={`mt-1.5 font-mono text-2xl font-bold tabular-nums ${
+              m.overdueProjectsCount > 0 ? 'text-[#EF4444]' : 'text-[#22C55E]'
+            }`}
+          >
+            {m.overdueProjectsCount}
+          </p>
+          <p className="mt-1 font-mono text-[11px] text-[#A1A1AA] tabular-nums">
+            {m.overdueMilestonesCount} OVERDUE MILESTONES
+          </p>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('compliance')}
+          className="bg-[#0D0D0D] border border-[#262626] hover:border-[#22C55E] p-4 text-left transition-colors cursor-pointer"
+        >
+          <p className="font-mono text-[10px] uppercase tracking-wider text-[#A1A1AA]">EXPIRING_COMPLIANCE</p>
+          <p
+            className={`mt-1.5 font-mono text-2xl font-bold tabular-nums ${
+              m.expiringComplianceCount > 0 ? 'text-[#F59E0B]' : 'text-[#22C55E]'
+            }`}
+          >
+            {m.expiringComplianceCount}
+          </p>
+          <p className="mt-1 font-mono text-[11px] text-[#A1A1AA] tabular-nums">
+            {m.expiringContracts} CONTRACTS EXPIRING 7D
           </p>
         </button>
 
         <button
           type="button"
           onClick={() => onNavigate('incidents')}
-          className="bg-white border border-[#E2E8F0] rounded-lg p-4 text-left hover:border-[#1D4ED8] transition-colors cursor-pointer"
+          className="bg-[#0D0D0D] border border-[#262626] hover:border-[#22C55E] p-4 text-left transition-colors cursor-pointer"
         >
-          <p className="text-[11px] font-semibold uppercase tracking-wide text-[#64748B]">Open Incidents</p>
-          <p className={`mt-1.5 text-2xl font-bold font-mono tabular-nums ${m.openIncidents > 0 ? 'text-[#DC2626]' : 'text-[#0F172A]'}`}>
-            {m.openIncidents}
+          <p className="font-mono text-[10px] uppercase tracking-wider text-[#A1A1AA]">OPEN_INCIDENTS</p>
+          <p
+            className={`mt-1.5 font-mono text-2xl font-bold tabular-nums ${
+              m.openIncidentsCount > 0 ? 'text-[#EF4444]' : 'text-[#22C55E]'
+            }`}
+          >
+            {m.openIncidentsCount}
           </p>
-          <p className="mt-1 text-xs text-[#64748B] font-mono tabular-nums">
-            {m.pendingApplications} pending bids
+          <p className="mt-1 font-mono text-[11px] text-[#A1A1AA] tabular-nums">
+            {m.pendingApplications} PENDING BIDS
           </p>
         </button>
 
         <button
           type="button"
           onClick={() => onNavigate('corrective')}
-          className="bg-white border border-[#E2E8F0] rounded-lg p-4 text-left hover:border-[#1D4ED8] transition-colors cursor-pointer"
+          className="bg-[#0D0D0D] border border-[#262626] hover:border-[#22C55E] p-4 text-left transition-colors cursor-pointer"
         >
-          <p className="text-[11px] font-semibold uppercase tracking-wide text-[#64748B]">Corrective Plans</p>
-          <p className="mt-1.5 text-2xl font-bold font-mono text-[#1D4ED8] tabular-nums">
+          <p className="font-mono text-[10px] uppercase tracking-wider text-[#A1A1AA]">CORRECTIVE_ACTIONS</p>
+          <p className="mt-1.5 font-mono text-2xl font-bold text-[#F5F5F5] tabular-nums">
             {m.activeCorrectiveActions}
           </p>
-          <p className={`mt-1 text-xs font-mono tabular-nums ${m.overdueCorrectiveActions > 0 ? 'text-[#DC2626]' : 'text-[#64748B]'}`}>
-            {m.overdueCorrectiveActions} overdue
+          <p
+            className={`mt-1 font-mono text-[11px] tabular-nums ${
+              m.overdueCorrectiveActions > 0 ? 'text-[#EF4444]' : 'text-[#A1A1AA]'
+            }`}
+          >
+            {m.overdueCorrectiveActions} OVERDUE PLANS
           </p>
         </button>
       </div>
 
-      {/* Risk Intelligence & Exposure Visuals */}
-      <div className="grid lg:grid-cols-12 gap-6">
-        <div className="lg:col-span-5 bg-white border border-[#E2E8F0] rounded-lg p-6">
-          <div className="flex items-center justify-between mb-4">
+      {/* Charts Row */}
+      <div className="grid lg:grid-cols-12 gap-5">
+        <div className="lg:col-span-5 bg-[#0D0D0D] border border-[#262626] p-5">
+          <div className="flex items-center justify-between mb-4 border-b border-[#262626] pb-2.5">
             <div className="flex items-center gap-2">
-              <TrendingUp className="w-4 h-4 text-[#1D4ED8]" />
-              <h3 className="text-sm font-semibold text-[#0F172A]">Portfolio Risk Score Trend</h3>
+              <TrendingUp className="w-4 h-4 text-[#22C55E]" />
+              <h3 className="font-mono text-xs font-bold uppercase text-[#F5F5F5]">
+                [01] VENDOR_RISK_TREND
+              </h3>
             </div>
             <button
               type="button"
               onClick={() => onNavigate('risk')}
-              className="text-xs font-medium text-[#1D4ED8] hover:underline cursor-pointer"
+              className="font-mono text-[11px] text-[#22C55E] hover:underline cursor-pointer"
             >
-              Timeline &amp; Simulator
+              TIMELINE &rarr;
             </button>
           </div>
           {data.riskTrendSeries.length === 0 ? (
-            <p className="text-xs text-[#64748B] py-16 text-center">No risk history points recorded yet.</p>
+            <p className="text-xs text-[#A1A1AA] py-16 text-center font-mono">NO RISK HISTORY SNAPSHOTS</p>
           ) : (
             <div className="h-52">
               <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={data.riskTrendSeries} margin={{ top: 8, right: 8, left: -16, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
-                  <XAxis dataKey="date" tick={{ fontSize: 10, fill: '#64748B' }} />
-                  <YAxis domain={[0, 100]} tick={{ fontSize: 10, fill: '#64748B' }} />
-                  <Tooltip formatter={(v) => `${Number(v ?? 0)} / 100`} />
-                  <Area type="monotone" dataKey="avg_score" stroke="#1D4ED8" strokeWidth={2} fill="#DBEAFE" />
+                <AreaChart data={data.riskTrendSeries} margin={{ top: 8, right: 8, left: -18, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#262626" vertical={false} />
+                  <XAxis dataKey="date" tick={{ fontSize: 10, fill: '#A1A1AA', fontFamily: 'JetBrains Mono' }} />
+                  <YAxis domain={[0, 100]} tick={{ fontSize: 10, fill: '#A1A1AA', fontFamily: 'JetBrains Mono' }} />
+                  <Tooltip contentStyle={TOOLTIP_STYLE} formatter={(v) => `${Number(v ?? 0)} / 100`} />
+                  <Area type="monotone" dataKey="avg_score" stroke="#22C55E" strokeWidth={2} fill="#22C55E" fillOpacity={0.12} />
                 </AreaChart>
               </ResponsiveContainer>
             </div>
           )}
         </div>
 
-        <div className="lg:col-span-3 bg-white border border-[#E2E8F0] rounded-lg p-6">
-          <div className="flex items-center justify-between mb-4">
-            <h3 className="text-sm font-semibold text-[#0F172A]">Risk Exposure Matrix</h3>
+        <div className="lg:col-span-3 bg-[#0D0D0D] border border-[#262626] p-5">
+          <div className="flex items-center justify-between mb-4 border-b border-[#262626] pb-2.5">
+            <h3 className="font-mono text-xs font-bold uppercase text-[#F5F5F5]">[02] RISK_DISTRIBUTION</h3>
             <button
               type="button"
-              onClick={() => onNavigate('risk')}
-              className="text-xs font-medium text-[#1D4ED8] hover:underline cursor-pointer"
+              onClick={() => onNavigate('intelligence')}
+              className="font-mono text-[11px] text-[#22C55E] hover:underline cursor-pointer"
             >
-              Inspect
+              INTEL &rarr;
             </button>
           </div>
-          <div className="h-44">
+          <div className="h-40">
             <ResponsiveContainer width="100%" height="100%">
               <PieChart>
                 <Pie
@@ -325,47 +396,47 @@ export default function CompanyDashboard({
                   nameKey="category"
                   cx="50%"
                   cy="50%"
-                  innerRadius={40}
-                  outerRadius={66}
-                  paddingAngle={3}
+                  innerRadius={36}
+                  outerRadius={60}
+                  paddingAngle={2}
                 >
                   {data.riskDistribution.map((entry) => (
-                    <Cell key={entry.category} fill={RISK_COLORS[entry.category] || '#64748B'} />
+                    <Cell key={entry.category} fill={RISK_COLORS[entry.category] || '#71717A'} />
                   ))}
                 </Pie>
-                <Tooltip />
+                <Tooltip contentStyle={TOOLTIP_STYLE} />
               </PieChart>
             </ResponsiveContainer>
           </div>
-          <div className="mt-2 space-y-1 text-xs">
+          <div className="mt-2 space-y-1.5 font-mono text-xs">
             {data.riskDistribution.map((r) => (
-              <div key={r.category} className="flex items-center justify-between text-[#64748B]">
-                <span>{r.category}</span>
-                <span className="font-mono font-semibold text-[#0F172A] tabular-nums">{r.count}</span>
+              <div key={r.category} className="flex items-center justify-between text-[#A1A1AA]">
+                <span>{r.category.toUpperCase()}</span>
+                <span className="font-bold text-[#F5F5F5] tabular-nums">{r.count}</span>
               </div>
             ))}
           </div>
         </div>
 
-        <div className="lg:col-span-4 bg-white border border-[#E2E8F0] rounded-lg p-6">
-          <div className="flex items-center justify-between mb-4">
-            <h3 className="text-sm font-semibold text-[#0F172A]">Delivery &amp; Payment Split</h3>
+        <div className="lg:col-span-4 bg-[#0D0D0D] border border-[#262626] p-5">
+          <div className="flex items-center justify-between mb-4 border-b border-[#262626] pb-2.5">
+            <h3 className="font-mono text-xs font-bold uppercase text-[#F5F5F5]">[03] PROJECT_AND_PAYMENT</h3>
             <button
               type="button"
               onClick={() => onNavigate('contracts')}
-              className="text-xs font-medium text-[#1D4ED8] hover:underline cursor-pointer"
+              className="font-mono text-[11px] text-[#22C55E] hover:underline cursor-pointer"
             >
-              Ledger
+              CONTRACTS &rarr;
             </button>
           </div>
           <div className="h-32">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={data.projectStatusChart} margin={{ top: 4, right: 6, left: -22, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
-                <XAxis dataKey="name" tick={{ fontSize: 10, fill: '#64748B' }} />
-                <YAxis allowDecimals={false} tick={{ fontSize: 10, fill: '#64748B' }} />
-                <Tooltip />
-                <Bar dataKey="value" radius={[3, 3, 0, 0]}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#262626" vertical={false} />
+                <XAxis dataKey="name" tick={{ fontSize: 10, fill: '#A1A1AA', fontFamily: 'JetBrains Mono' }} />
+                <YAxis allowDecimals={false} tick={{ fontSize: 10, fill: '#A1A1AA', fontFamily: 'JetBrains Mono' }} />
+                <Tooltip contentStyle={TOOLTIP_STYLE} />
+                <Bar dataKey="value">
                   {data.projectStatusChart.map((entry, idx) => (
                     <Cell key={entry.name} fill={PROJECT_COLORS[idx % PROJECT_COLORS.length]} />
                   ))}
@@ -373,11 +444,11 @@ export default function CompanyDashboard({
               </BarChart>
             </ResponsiveContainer>
           </div>
-          <div className="mt-4 pt-3 border-t border-[#E2E8F0] grid grid-cols-2 gap-3 text-xs">
+          <div className="mt-4 pt-3 border-t border-[#262626] grid grid-cols-2 gap-3 font-mono text-xs">
             {paymentSplitData.map((p, idx) => (
-              <div key={p.name} className="p-2.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded">
-                <p className="text-[#64748B]">{p.name}</p>
-                <p className={`mt-0.5 font-mono font-bold tabular-nums ${idx === 0 ? 'text-[#16A34A]' : 'text-[#D97706]'}`}>
+              <div key={p.name} className="p-2.5 bg-[#050505] border border-[#262626]">
+                <p className="text-[10px] text-[#A1A1AA]">{p.name}</p>
+                <p className={`mt-0.5 font-bold tabular-nums ${idx === 0 ? 'text-[#22C55E]' : 'text-[#F59E0B]'}`}>
                   {formatCurrency(p.amount)}
                 </p>
               </div>
@@ -386,36 +457,50 @@ export default function CompanyDashboard({
         </div>
       </div>
 
-      {/* Watchlist, Corrective Actions Summary & Incidents */}
-      <div className="grid lg:grid-cols-12 gap-6">
-        <div className="lg:col-span-6 bg-white border border-[#E2E8F0] rounded-lg overflow-hidden">
-          <div className="px-6 py-4 border-b border-[#E2E8F0] flex items-center justify-between">
+      {/* Priority Watchlist + Corrective & Incidents */}
+      <div className="grid lg:grid-cols-12 gap-5">
+        <div className="lg:col-span-6 bg-[#0D0D0D] border border-[#262626]">
+          <div className="px-5 py-3.5 border-b border-[#262626] flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <ShieldAlert className="w-4 h-4 text-[#DC2626]" />
-              <h3 className="text-sm font-semibold text-[#0F172A]">Elevated &amp; High-Risk Vendor Watchlist</h3>
+              <ShieldAlert className="w-4 h-4 text-[#EF4444]" />
+              <h3 className="font-mono text-xs font-bold uppercase text-[#F5F5F5]">
+                [WATCHLIST] PRIORITY_VENDOR_ATTENTION
+              </h3>
             </div>
             <button
               type="button"
               onClick={() => onNavigate('risk')}
-              className="text-xs font-medium text-[#1D4ED8] hover:underline cursor-pointer"
+              className="font-mono text-[11px] text-[#22C55E] hover:underline cursor-pointer"
             >
-              Full Risk Console
+              FULL CONSOLE &rarr;
             </button>
           </div>
           {data.highRiskVendors.length === 0 ? (
-            <p className="p-6 text-xs text-[#64748B]">All portfolio vendors are currently within Low Risk thresholds.</p>
+            <p className="p-6 text-xs text-[#A1A1AA] font-mono">ALL SCOPED VENDORS WITHIN LOW_RISK THRESHOLDS.</p>
           ) : (
-            <div className="divide-y divide-[#E2E8F0]">
+            <div className="divide-y divide-[#262626]">
               {data.highRiskVendors.map((v) => (
-                <div key={v.id} className="px-6 py-4 flex items-start justify-between gap-4">
-                  <div>
-                    <p className="text-sm font-semibold text-[#0F172A]">{v.vendor_name}</p>
-                    <p className="text-xs text-[#64748B] mt-0.5">{v.business_category}</p>
-                    <p className="text-xs text-[#64748B] mt-1.5 leading-relaxed">{v.explanation}</p>
+                <div key={v.id} className="px-5 py-4 hover:bg-[#171717] transition-colors flex items-start justify-between gap-4">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onInspectVendor(v.id)}
+                        className="font-mono text-sm font-bold text-[#F5F5F5] hover:text-[#22C55E] inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <span>{v.vendor_name}</span>
+                        <ArrowUpRight className="w-3.5 h-3.5" />
+                      </button>
+                      <ConfidenceTag confidence={v.assessmentConfidence} />
+                    </div>
+                    <p className="font-mono text-[11px] text-[#A1A1AA] mt-0.5">
+                      {v.business_category} · DATA_COMPLETENESS: {v.dataCompletenessPercent ?? 0}%
+                    </p>
+                    <p className="text-xs text-[#A1A1AA] mt-1.5 leading-relaxed">{v.explanation}</p>
                   </div>
                   <div className="text-right shrink-0">
                     <StatusIndicator label={v.risk_category} />
-                    <p className="mt-1.5 font-mono text-xs font-bold text-[#0F172A] tabular-nums">
+                    <p className="mt-1.5 font-mono text-sm font-bold text-[#F5F5F5] tabular-nums">
                       {v.risk_score}/100
                     </p>
                   </div>
@@ -425,78 +510,82 @@ export default function CompanyDashboard({
           )}
         </div>
 
-        <div className="lg:col-span-6 space-y-6">
+        <div className="lg:col-span-6 space-y-5">
           {/* Corrective Actions Summary */}
-          <div className="bg-white border border-[#E2E8F0] rounded-lg p-6">
-            <div className="flex items-center justify-between mb-4">
+          <div className="bg-[#0D0D0D] border border-[#262626] p-5">
+            <div className="flex items-center justify-between mb-4 border-b border-[#262626] pb-2.5">
               <div className="flex items-center gap-2">
-                <ClipboardCheck className="w-4 h-4 text-[#1D4ED8]" />
-                <h3 className="text-sm font-semibold text-[#0F172A]">Corrective Action Remediation</h3>
+                <ClipboardCheck className="w-4 h-4 text-[#22C55E]" />
+                <h3 className="font-mono text-xs font-bold uppercase text-[#F5F5F5]">
+                  [REMEDIATION] CORRECTIVE_ACTIONS
+                </h3>
               </div>
               <button
                 type="button"
                 onClick={() => onNavigate('corrective')}
-                className="text-xs font-medium text-[#1D4ED8] hover:underline cursor-pointer"
+                className="font-mono text-[11px] text-[#22C55E] hover:underline cursor-pointer"
               >
-                Manage Plans
+                MANAGE PLANS &rarr;
               </button>
             </div>
-            <div className="grid grid-cols-4 gap-3 text-center">
-              <div className="p-3 bg-[#F8FAFC] border border-[#E2E8F0] rounded">
-                <p className="font-mono text-lg font-bold text-[#0F172A] tabular-nums">
+            <div className="grid grid-cols-4 gap-2.5 text-center font-mono">
+              <div className="p-3 bg-[#050505] border border-[#262626]">
+                <p className="text-lg font-bold text-[#F5F5F5] tabular-nums">
                   {data.correctiveActionSummary?.active || 0}
                 </p>
-                <p className="text-[11px] text-[#64748B]">In Progress</p>
+                <p className="text-[10px] text-[#A1A1AA]">IN_PROGRESS</p>
               </div>
-              <div className="p-3 bg-amber-50 border border-amber-200 rounded">
-                <p className="font-mono text-lg font-bold text-[#D97706] tabular-nums">
+              <div className="p-3 bg-[#050505] border border-[#F59E0B]/40">
+                <p className="text-lg font-bold text-[#F59E0B] tabular-nums">
                   {data.correctiveActionSummary?.submitted_for_review || 0}
                 </p>
-                <p className="text-[11px] text-[#D97706]">For Review</p>
+                <p className="text-[10px] text-[#F59E0B]">FOR_REVIEW</p>
               </div>
-              <div className="p-3 bg-red-50 border border-red-200 rounded">
-                <p className="font-mono text-lg font-bold text-[#DC2626] tabular-nums">
+              <div className="p-3 bg-[#050505] border border-[#EF4444]/40">
+                <p className="text-lg font-bold text-[#EF4444] tabular-nums">
                   {data.correctiveActionSummary?.overdue || 0}
                 </p>
-                <p className="text-[11px] text-[#DC2626]">Overdue</p>
+                <p className="text-[10px] text-[#EF4444]">OVERDUE</p>
               </div>
-              <div className="p-3 bg-green-50 border border-green-200 rounded">
-                <p className="font-mono text-lg font-bold text-[#16A34A] tabular-nums">
+              <div className="p-3 bg-[#050505] border border-[#22C55E]/40">
+                <p className="text-lg font-bold text-[#22C55E] tabular-nums">
                   {data.correctiveActionSummary?.completed || 0}
                 </p>
-                <p className="text-[11px] text-[#16A34A]">Completed</p>
+                <p className="text-[10px] text-[#22C55E]">COMPLETED</p>
               </div>
             </div>
           </div>
 
           {/* Recent Incidents */}
-          <div className="bg-white border border-[#E2E8F0] rounded-lg overflow-hidden">
-            <div className="px-6 py-3.5 border-b border-[#E2E8F0] flex items-center justify-between">
+          <div className="bg-[#0D0D0D] border border-[#262626]">
+            <div className="px-5 py-3.5 border-b border-[#262626] flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 text-[#D97706]" />
-                <h3 className="text-sm font-semibold text-[#0F172A]">Recent Operational Incidents</h3>
+                <AlertTriangle className="w-4 h-4 text-[#F59E0B]" />
+                <h3 className="font-mono text-xs font-bold uppercase text-[#F5F5F5]">
+                  [INCIDENTS] RECENT_ESCALATIONS
+                </h3>
               </div>
               <button
                 type="button"
                 onClick={() => onNavigate('incidents')}
-                className="text-xs font-medium text-[#1D4ED8] hover:underline cursor-pointer"
+                className="font-mono text-[11px] text-[#22C55E] hover:underline cursor-pointer"
               >
-                All Incidents
+                ALL INCIDENTS &rarr;
               </button>
             </div>
             {data.recentIncidents.length === 0 ? (
-              <p className="p-6 text-xs text-[#64748B]">No incidents reported.</p>
+              <p className="p-5 text-xs text-[#A1A1AA] font-mono">NO INCIDENTS REPORTED.</p>
             ) : (
-              <div className="divide-y divide-[#E2E8F0]">
+              <div className="divide-y divide-[#262626]">
                 {data.recentIncidents.map((inc) => (
-                  <div key={inc.id} className="px-6 py-3 flex items-center justify-between gap-3">
+                  <div key={inc.id} className="px-5 py-3 flex items-center justify-between gap-3">
                     <div className="min-w-0">
-                      <p className="text-xs font-semibold text-[#0F172A] truncate">{inc.title}</p>
-                      <p className="text-[11px] text-[#64748B] font-mono">
+                      <p className="text-xs font-semibold text-[#F5F5F5] truncate">{inc.title}</p>
+                      <p className="text-[11px] text-[#A1A1AA] font-mono">
                         {inc.vendor_name} · {inc.incident_date}
                       </p>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex items-center gap-1.5 shrink-0">
                       <StatusIndicator label={inc.severity} />
                       <StatusIndicator label={inc.status} />
                     </div>
@@ -508,35 +597,41 @@ export default function CompanyDashboard({
         </div>
       </div>
 
-      {/* Top Performers, Recent Activity & Reviews */}
-      <div className="grid lg:grid-cols-3 gap-6">
-        <div className="bg-white border border-[#E2E8F0] rounded-lg overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-[#E2E8F0] flex items-center justify-between">
-            <h3 className="text-sm font-semibold text-[#0F172A]">Top-Rated Vendors</h3>
+      {/* Bottom 3-Column Feed */}
+      <div className="grid lg:grid-cols-3 gap-5">
+        <div className="bg-[#0D0D0D] border border-[#262626]">
+          <div className="px-5 py-3.5 border-b border-[#262626] flex items-center justify-between">
+            <h3 className="font-mono text-xs font-bold uppercase text-[#F5F5F5]">[TOP_VENDORS]</h3>
             <button
               type="button"
               onClick={() => onNavigate('vendors')}
-              className="text-xs font-medium text-[#1D4ED8] hover:underline cursor-pointer"
+              className="font-mono text-[11px] text-[#22C55E] hover:underline cursor-pointer"
             >
-              Directory
+              DIRECTORY &rarr;
             </button>
           </div>
-          <div className="divide-y divide-[#E2E8F0]">
+          <div className="divide-y divide-[#262626]">
             {data.topVendors.map((v) => (
-              <div key={v.id} className="px-5 py-3 flex items-center justify-between gap-3">
+              <div key={v.id} className="px-5 py-3 flex items-center justify-between gap-3 hover:bg-[#171717]">
                 <div className="min-w-0">
-                  <p className="text-xs font-semibold text-[#0F172A] truncate">{v.vendor_name}</p>
-                  <p className="text-[11px] text-[#64748B] truncate">{v.business_category}</p>
+                  <button
+                    type="button"
+                    onClick={() => onInspectVendor(v.id)}
+                    className="text-xs font-semibold text-[#F5F5F5] hover:text-[#22C55E] truncate block text-left cursor-pointer"
+                  >
+                    {v.vendor_name}
+                  </button>
+                  <p className="text-[11px] text-[#A1A1AA] truncate">{v.business_category}</p>
                 </div>
                 <div className="text-right shrink-0">
                   <div className="flex items-center justify-end gap-1.5">
                     <StarRatingDisplay rating={v.avg_rating || 0} size={12} />
-                    <span className="font-mono text-xs font-semibold text-[#0F172A] tabular-nums">
+                    <span className="font-mono text-xs font-bold text-[#F5F5F5] tabular-nums">
                       {v.avg_rating ? Number(v.avg_rating).toFixed(1) : '—'}
                     </span>
                   </div>
-                  <p className="text-[11px] font-mono text-[#64748B] tabular-nums">
-                    Risk {v.risk_score ?? 0}/100
+                  <p className="text-[11px] font-mono text-[#A1A1AA] tabular-nums">
+                    RISK {v.risk_score ?? 0}/100
                   </p>
                 </div>
               </div>
@@ -544,18 +639,18 @@ export default function CompanyDashboard({
           </div>
         </div>
 
-        <div className="bg-white border border-[#E2E8F0] rounded-lg overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-[#E2E8F0]">
-            <h3 className="text-sm font-semibold text-[#0F172A]">Project Delivery Feed</h3>
+        <div className="bg-[#0D0D0D] border border-[#262626]">
+          <div className="px-5 py-3.5 border-b border-[#262626]">
+            <h3 className="font-mono text-xs font-bold uppercase text-[#F5F5F5]">[OPERATIONAL_ACTIVITY]</h3>
           </div>
           {data.recentActivities.length === 0 ? (
-            <p className="p-5 text-xs text-[#64748B]">No project timeline activity recorded yet.</p>
+            <p className="p-5 text-xs text-[#A1A1AA] font-mono">NO PROJECT ACTIVITY RECORDED.</p>
           ) : (
-            <div className="divide-y divide-[#E2E8F0]">
+            <div className="divide-y divide-[#262626]">
               {data.recentActivities.slice(0, 5).map((act) => (
                 <div key={act.id} className="px-5 py-3">
-                  <p className="text-xs text-[#0F172A]">{act.event_summary}</p>
-                  <p className="text-[11px] font-mono text-[#64748B] mt-1">
+                  <p className="text-xs text-[#F5F5F5]">{act.event_summary}</p>
+                  <p className="text-[11px] font-mono text-[#A1A1AA] mt-1">
                     {act.project_title} · {formatUtcTimestamp(act.created_at)}
                   </p>
                 </div>
@@ -564,29 +659,29 @@ export default function CompanyDashboard({
           )}
         </div>
 
-        <div className="bg-white border border-[#E2E8F0] rounded-lg overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-[#E2E8F0] flex items-center justify-between">
-            <h3 className="text-sm font-semibold text-[#0F172A]">Recent Verified Reviews</h3>
+        <div className="bg-[#0D0D0D] border border-[#262626]">
+          <div className="px-5 py-3.5 border-b border-[#262626] flex items-center justify-between">
+            <h3 className="font-mono text-xs font-bold uppercase text-[#F5F5F5]">[VERIFIED_REVIEWS]</h3>
             <button
               type="button"
               onClick={() => onNavigate('reviews')}
-              className="text-xs font-medium text-[#1D4ED8] hover:underline cursor-pointer"
+              className="font-mono text-[11px] text-[#22C55E] hover:underline cursor-pointer"
             >
-              All
+              ALL &rarr;
             </button>
           </div>
           {data.recentReviews.length === 0 ? (
-            <p className="p-5 text-xs text-[#64748B]">Completed projects unlock verified reviews.</p>
+            <p className="p-5 text-xs text-[#A1A1AA] font-mono">COMPLETED PROJECTS UNLOCK REVIEWS.</p>
           ) : (
-            <div className="divide-y divide-[#E2E8F0]">
+            <div className="divide-y divide-[#262626]">
               {data.recentReviews.slice(0, 4).map((rev) => (
                 <div key={rev.id} className="px-5 py-3">
                   <div className="flex items-center justify-between gap-2">
-                    <p className="text-xs font-semibold text-[#0F172A] truncate">{rev.vendor_name}</p>
+                    <p className="text-xs font-semibold text-[#F5F5F5] truncate">{rev.vendor_name}</p>
                     <StarRatingDisplay rating={rev.rating} size={12} />
                   </div>
-                  <p className="text-xs text-[#64748B] mt-1 line-clamp-2">{rev.feedback}</p>
-                  <p className="text-[11px] font-mono text-[#64748B] mt-1">{rev.project_title}</p>
+                  <p className="text-xs text-[#A1A1AA] mt-1 line-clamp-2">{rev.feedback}</p>
+                  <p className="text-[11px] font-mono text-[#71717A] mt-1">{rev.project_title}</p>
                 </div>
               ))}
             </div>

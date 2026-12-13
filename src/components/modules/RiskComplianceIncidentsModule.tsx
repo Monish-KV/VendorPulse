@@ -10,12 +10,15 @@ import {
 } from 'recharts';
 import {
   Activity,
+  AlertTriangle,
+  CheckCircle2,
   Download,
   FileUp,
   FlaskConical,
   Plus,
   RefreshCw,
   RotateCcw,
+  ShieldCheck,
   Trash2,
   TrendingDown,
   TrendingUp,
@@ -32,12 +35,19 @@ import type {
   UserRole,
   VendorProfile,
 } from '../../types.ts';
-import { EmptyState, Modal, StatusIndicator, formatUtcTimestamp } from '../ui/Primitives.tsx';
+import {
+  ConfidenceTag,
+  EmptyState,
+  Modal,
+  StatusIndicator,
+  TerminalSectionHeader,
+  formatUtcTimestamp,
+} from '../ui/Primitives.tsx';
 
 const DEFAULT_SCENARIO = {
   additionalDelayedProjects: 0,
   additionalOverdueMilestones: 0,
-  overrideAvgRating: null as number | null,
+  hypotheticalAvgRating: null as number | null,
   additionalExpiredDocs: 0,
   additionalExpiringDocs: 0,
   additionalCriticalIncidents: 0,
@@ -141,125 +151,150 @@ export function RiskAssessmentModule({ role }: { role: UserRole }) {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-bold text-[#0F172A]">Vendor Risk Intelligence Engine</h2>
-          <p className="text-sm text-[#64748B]">
-            Explainable 0–100 scoring, historical risk trajectories, and non-destructive What-If scenario modeling.
-          </p>
-        </div>
-
-        <div className="flex items-center gap-1 p-1 bg-white border border-[#E2E8F0] rounded-lg w-fit">
-          <button
-            type="button"
-            onClick={() => setSubTab('assessments')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded cursor-pointer ${
-              subTab === 'assessments' ? 'bg-[#1D4ED8] text-white' : 'text-[#64748B] hover:text-[#0F172A]'
-            }`}
-          >
-            <Activity className="w-3.5 h-3.5" />
-            <span>Live Risk Scores</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubTab('timeline')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded cursor-pointer ${
-              subTab === 'timeline' ? 'bg-[#1D4ED8] text-white' : 'text-[#64748B] hover:text-[#0F172A]'
-            }`}
-          >
-            <TrendingUp className="w-3.5 h-3.5" />
-            <span>Risk Timeline</span>
-          </button>
-          {role === 'company' && (
+      <TerminalSectionHeader
+        prefix={role === 'company' ? '> COMPANY // RISK_ENGINE' : '> VENDOR // RISK_ENGINE'}
+        title="[01] RISK_ENGINE_&_SIMULATOR"
+        subtitle="Deterministic 0–100 scoring, evidence completeness & confidence telemetry, historical trajectories, and non-destructive What-If modeling."
+        actions={
+          <div className="flex items-center border border-[#262626] bg-[#0D0D0D] w-fit">
             <button
               type="button"
-              onClick={() => setSubTab('simulator')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded cursor-pointer ${
-                subTab === 'simulator' ? 'bg-[#1D4ED8] text-white' : 'text-[#64748B] hover:text-[#0F172A]'
+              onClick={() => setSubTab('assessments')}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 font-mono text-xs font-bold cursor-pointer ${
+                subTab === 'assessments' ? 'bg-[#22C55E] text-black' : 'text-[#A1A1AA] hover:text-[#F5F5F5]'
               }`}
             >
-              <FlaskConical className="w-3.5 h-3.5" />
-              <span>What-If Simulator</span>
+              <Activity className="w-3.5 h-3.5" />
+              <span>LIVE SCORES</span>
             </button>
-          )}
-        </div>
-      </div>
+            <button
+              type="button"
+              onClick={() => setSubTab('timeline')}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 font-mono text-xs font-bold border-l border-[#262626] cursor-pointer ${
+                subTab === 'timeline' ? 'bg-[#22C55E] text-black' : 'text-[#A1A1AA] hover:text-[#F5F5F5]'
+              }`}
+            >
+              <TrendingUp className="w-3.5 h-3.5" />
+              <span>TIMELINE</span>
+            </button>
+            {role === 'company' && (
+              <button
+                type="button"
+                onClick={() => setSubTab('simulator')}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 font-mono text-xs font-bold border-l border-[#262626] cursor-pointer ${
+                  subTab === 'simulator' ? 'bg-[#22C55E] text-black' : 'text-[#A1A1AA] hover:text-[#F5F5F5]'
+                }`}
+              >
+                <FlaskConical className="w-3.5 h-3.5" />
+                <span>WHAT-IF SIM</span>
+              </button>
+            )}
+          </div>
+        }
+      />
 
-      {error && <div className="p-3 bg-red-50 border border-red-200 rounded-md text-xs text-[#DC2626]">{error}</div>}
+      {error && (
+        <div className="p-3 bg-[#EF4444]/10 border border-[#EF4444]/50 font-mono text-xs text-[#EF4444]">
+          [ERROR] {error}
+        </div>
+      )}
 
       {/* SUBTAB 1: LIVE ASSESSMENTS */}
       {subTab === 'assessments' && (
         <>
           {loading ? (
-            <div className="h-56 bg-white border border-[#E2E8F0] rounded-lg animate-pulse" />
+            <div className="h-56 bg-[#0D0D0D] border border-[#262626] animate-pulse" />
           ) : assessments.length === 0 ? (
-            <EmptyState title="No vendor risk records" description="Vendor risk scores generate automatically upon registration." />
+            <EmptyState
+              title="No vendor risk records"
+              description="Vendor risk scores generate automatically upon registration."
+            />
           ) : (
             <div className="space-y-5">
               {assessments.map((a) => {
                 const barColor =
                   a.risk_category === 'High Risk'
-                    ? 'bg-[#DC2626]'
+                    ? 'bg-[#EF4444]'
                     : a.risk_category === 'Medium Risk'
-                    ? 'bg-[#D97706]'
-                    : 'bg-[#16A34A]';
+                    ? 'bg-[#F59E0B]'
+                    : 'bg-[#22C55E]';
+                const dq = a.dataQuality;
                 return (
-                  <div key={a.vendor_id} className="bg-white border border-[#E2E8F0] rounded-lg p-6 space-y-5">
+                  <div key={a.vendor_id} className="bg-[#0D0D0D] border border-[#262626] p-6 space-y-5">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                       <div>
                         <div className="flex flex-wrap items-center gap-2.5">
-                          <h3 className="text-base font-bold text-[#0F172A]">{a.vendor_name}</h3>
+                          <h3 className="font-mono text-base font-bold text-[#F5F5F5]">{a.vendor_name}</h3>
                           <StatusIndicator label={a.risk_category} />
-                          {a.is_demo === 1 && <span className="text-[11px] font-mono text-[#64748B]">· DEMO</span>}
+                          {dq && <ConfidenceTag confidence={dq.assessmentConfidence} />}
+                          {a.is_demo === 1 && <span className="font-mono text-[10px] text-[#A1A1AA]">[DEMO]</span>}
                         </div>
-                        <p className="text-xs font-mono text-[#64748B] mt-0.5">
-                          {a.business_category} · Evaluated {formatUtcTimestamp(a.updated_at)}
+                        <p className="font-mono text-[11px] text-[#A1A1AA] mt-1">
+                          {a.business_category} · EVALUATED {formatUtcTimestamp(a.updated_at)}
+                          {dq && ` · DATA COMPLETENESS ${dq.dataCompletenessPercent}%`}
                         </p>
                       </div>
 
                       <div className="flex items-center gap-4">
                         <div className="text-right">
-                          <span className="text-2xl font-bold font-mono text-[#0F172A] tabular-nums">
+                          <span className="text-2xl font-bold font-mono text-[#F5F5F5] tabular-nums">
                             {a.risk_score}
                           </span>
-                          <span className="text-xs font-mono text-[#64748B]"> / 100</span>
+                          <span className="text-xs font-mono text-[#A1A1AA]"> / 100</span>
                         </div>
                         {role === 'company' && (
                           <button
                             type="button"
                             onClick={() => handleRecalculate(a.vendor_id)}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#0F172A] bg-[#F8FAFC] hover:bg-slate-100 border border-[#E2E8F0] rounded-md cursor-pointer"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 font-mono text-xs font-semibold text-[#F5F5F5] bg-[#050505] hover:bg-[#171717] border border-[#262626] hover:border-[#22C55E] cursor-pointer"
                           >
                             <RefreshCw className="w-3.5 h-3.5" />
-                            <span>Recalculate</span>
+                            <span>RECALCULATE</span>
                           </button>
                         )}
                       </div>
                     </div>
 
-                    <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                    <div className="w-full h-2 bg-[#171717] border border-[#262626] overflow-hidden">
                       <div className={`h-full ${barColor}`} style={{ width: `${a.risk_score}%` }} />
                     </div>
 
-                    <p className="text-sm text-[#0F172A] bg-[#F8FAFC] border border-[#E2E8F0] rounded-md p-3.5">
+                    <p className="text-sm text-[#F5F5F5] bg-[#050505] border border-[#262626] p-3.5 leading-relaxed">
                       {a.explanation}
                     </p>
 
+                    {dq && dq.missingOrOutdatedInfo.length > 0 && (
+                      <div className="p-3.5 bg-[#F59E0B]/10 border border-[#F59E0B]/50 space-y-1.5">
+                        <div className="flex items-center gap-2 font-mono text-xs font-bold text-[#F59E0B]">
+                          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                          <span>DATA_GAPS_&_STALENESS ({dq.missingOrOutdatedInfo.length})</span>
+                        </div>
+                        <ul className="space-y-1 text-xs text-[#F5F5F5] pl-5 list-disc">
+                          {dq.missingOrOutdatedInfo.map((m, i) => (
+                            <li key={i}>{m}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
                     <div className="grid md:grid-cols-2 gap-6">
                       <div>
-                        <h4 className="text-xs font-semibold uppercase tracking-wide text-[#64748B] mb-2">
-                          Contributing Score Factors
+                        <h4 className="font-mono text-xs font-bold uppercase tracking-wide text-[#22C55E] mb-2.5">
+                          Contributing Score Drivers
                         </h4>
                         <ul className="space-y-2 text-xs">
                           {a.factors.map((f, idx) => (
-                            <li key={idx} className="flex items-start justify-between gap-3 p-2.5 border border-[#E2E8F0] rounded-md">
+                            <li
+                              key={idx}
+                              className="flex items-start justify-between gap-3 p-2.5 bg-[#050505] border border-[#262626]"
+                            >
                               <div>
-                                <p className="font-semibold text-[#0F172A]">{f.label}</p>
-                                <p className="text-[#64748B] mt-0.5">{f.detail}</p>
+                                <p className="font-semibold text-[#F5F5F5]">{f.label}</p>
+                                <p className="text-[#A1A1AA] mt-0.5">{f.detail}</p>
                               </div>
                               <span
-                                className={`font-mono font-semibold tabular-nums shrink-0 ${
-                                  f.impact > 0 ? 'text-[#DC2626]' : 'text-[#16A34A]'
+                                className={`font-mono font-bold tabular-nums shrink-0 ${
+                                  f.impact > 0 ? 'text-[#EF4444]' : 'text-[#22C55E]'
                                 }`}
                               >
                                 {f.impact > 0 ? `+${f.impact}` : f.impact} pts
@@ -270,13 +305,13 @@ export function RiskAssessmentModule({ role }: { role: UserRole }) {
                       </div>
 
                       <div>
-                        <h4 className="text-xs font-semibold uppercase tracking-wide text-[#64748B] mb-2">
+                        <h4 className="font-mono text-xs font-bold uppercase tracking-wide text-[#A1A1AA] mb-2.5">
                           Recommended Preventive Actions
                         </h4>
-                        <ul className="space-y-2 text-xs text-[#0F172A]">
+                        <ul className="space-y-2 text-xs text-[#F5F5F5]">
                           {a.recommendations.map((rec, idx) => (
-                            <li key={idx} className="p-2.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-md">
-                              <span className="font-mono text-[#1D4ED8] font-semibold mr-1.5">0{idx + 1}.</span>
+                            <li key={idx} className="p-2.5 bg-[#050505] border border-[#262626]">
+                              <span className="font-mono text-[#22C55E] font-bold mr-1.5">0{idx + 1}.</span>
                               {rec}
                             </li>
                           ))}
@@ -295,19 +330,19 @@ export function RiskAssessmentModule({ role }: { role: UserRole }) {
       {subTab === 'timeline' && (
         <div className="space-y-6">
           {role === 'company' && (
-            <div className="bg-white border border-[#E2E8F0] rounded-lg p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="bg-[#0D0D0D] border border-[#262626] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
-                <p className="text-xs font-semibold text-[#0F172A]">Filter Timeline by Vendor</p>
-                <p className="text-[11px] text-[#64748B]">
+                <p className="font-mono text-xs font-bold text-[#F5F5F5]">FILTER TIMELINE BY VENDOR</p>
+                <p className="text-xs text-[#A1A1AA]">
                   Compare trajectory summaries across suppliers or isolate one vendor&apos;s historical assessments.
                 </p>
               </div>
               <select
                 value={timelineVendorId}
                 onChange={(e) => handleTimelineFilterChange(e.target.value)}
-                className="px-3 py-2 text-xs font-medium border border-[#E2E8F0] rounded-md bg-white"
+                className="px-3 py-2 font-mono text-xs text-[#F5F5F5] border border-[#262626] bg-[#050505] focus:border-[#22C55E] focus:outline-none"
               >
-                <option value="all">All Vendors</option>
+                <option value="all">ALL_VENDORS</option>
                 {assessments.map((a) => (
                   <option key={a.vendor_id} value={String(a.vendor_id)}>
                     {a.vendor_name}
@@ -320,63 +355,76 @@ export function RiskAssessmentModule({ role }: { role: UserRole }) {
           {/* Improving vs Deteriorating Trajectory Cards */}
           <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {trends.map((t) => (
-              <div key={t.vendor_id} className="bg-white border border-[#E2E8F0] rounded-lg p-4 space-y-2">
+              <div key={t.vendor_id} className="bg-[#0D0D0D] border border-[#262626] p-4 space-y-2.5">
                 <div className="flex items-start justify-between gap-2">
                   <div>
-                    <p className="text-sm font-bold text-[#0F172A]">{t.vendor_name}</p>
-                    <p className="text-[11px] text-[#64748B]">{t.business_category}</p>
+                    <p className="font-mono text-sm font-bold text-[#F5F5F5]">{t.vendor_name}</p>
+                    <p className="text-xs text-[#A1A1AA]">{t.business_category}</p>
                   </div>
                   <StatusIndicator label={t.trajectory} />
                 </div>
-                <div className="flex items-baseline justify-between pt-2 border-t border-[#E2E8F0]">
+                <div className="flex items-baseline justify-between pt-2.5 border-t border-[#262626]">
                   <div>
-                    <span className="text-xs text-[#64748B]">Current: </span>
-                    <span className="font-mono text-base font-bold text-[#0F172A] tabular-nums">{t.current_score}/100</span>
+                    <span className="font-mono text-[11px] text-[#A1A1AA]">CURRENT: </span>
+                    <span className="font-mono text-base font-bold text-[#F5F5F5] tabular-nums">
+                      {t.current_score}/100
+                    </span>
                   </div>
-                  <div className="flex items-center gap-1 font-mono text-xs font-semibold tabular-nums">
+                  <div className="flex items-center gap-1 font-mono text-xs font-bold tabular-nums">
                     {t.net_change > 0 ? (
-                      <span className="text-[#DC2626] flex items-center gap-0.5">
+                      <span className="text-[#EF4444] flex items-center gap-0.5">
                         <TrendingUp className="w-3.5 h-3.5" />+{t.net_change} pts
                       </span>
                     ) : t.net_change < 0 ? (
-                      <span className="text-[#16A34A] flex items-center gap-0.5">
-                        <TrendingDown className="w-3.5 h-3.5" />{t.net_change} pts
+                      <span className="text-[#22C55E] flex items-center gap-0.5">
+                        <TrendingDown className="w-3.5 h-3.5" />
+                        {t.net_change} pts
                       </span>
                     ) : (
-                      <span className="text-[#64748B]">0 pts</span>
+                      <span className="text-[#A1A1AA]">0 pts</span>
                     )}
                   </div>
                 </div>
                 {t.latest_trigger && (
-                  <p className="text-[11px] text-[#64748B] line-clamp-2">Latest: {t.latest_trigger}</p>
+                  <p className="font-mono text-[11px] text-[#A1A1AA] line-clamp-2">LATEST: {t.latest_trigger}</p>
                 )}
               </div>
             ))}
           </div>
 
           {/* Score Trajectory Chart */}
-          <div className="bg-white border border-[#E2E8F0] rounded-lg p-6">
-            <div className="flex items-center justify-between mb-4">
-              <div>
-                <h3 className="text-sm font-semibold text-[#0F172A]">
-                  Risk Score Trajectory ({assessments.find((a) => String(a.vendor_id) === activeVendorForChart)?.vendor_name || 'Vendor'})
-                </h3>
-                <p className="text-xs text-[#64748B]">
-                  Recorded historical risk points from database events (seed baseline records labeled DEMO).
-                </p>
-              </div>
+          <div className="bg-[#0D0D0D] border border-[#262626] p-6">
+            <div className="mb-4">
+              <h3 className="font-mono text-sm font-bold text-[#F5F5F5]">
+                RISK SCORE TRAJECTORY (
+                {assessments.find((a) => String(a.vendor_id) === activeVendorForChart)?.vendor_name || 'Vendor'})
+              </h3>
+              <p className="text-xs text-[#A1A1AA] mt-0.5">
+                Recorded historical risk points from database events (baseline seed snapshots labeled [DEMO]).
+              </p>
             </div>
             {chartTimeline.length === 0 ? (
-              <p className="text-xs text-[#64748B] py-10 text-center">No historical snapshots recorded for this vendor yet.</p>
+              <p className="font-mono text-xs text-[#A1A1AA] py-10 text-center">
+                NO HISTORICAL SNAPSHOTS RECORDED FOR THIS VENDOR
+              </p>
             ) : (
               <div className="h-56">
                 <ResponsiveContainer width="100%" height="100%">
                   <AreaChart data={chartTimeline} margin={{ top: 8, right: 12, left: -16, bottom: 0 }}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
-                    <XAxis dataKey="date" tick={{ fontSize: 11, fill: '#64748B' }} />
-                    <YAxis domain={[0, 100]} tick={{ fontSize: 11, fill: '#64748B' }} />
-                    <Tooltip formatter={(v) => `${Number(v ?? 0)} / 100`} />
-                    <Area type="monotone" dataKey="score" stroke="#1D4ED8" strokeWidth={2} fill="#DBEAFE" />
+                    <CartesianGrid strokeDasharray="3 3" stroke="#262626" vertical={false} />
+                    <XAxis dataKey="date" tick={{ fontSize: 11, fill: '#A1A1AA' }} stroke="#262626" />
+                    <YAxis domain={[0, 100]} tick={{ fontSize: 11, fill: '#A1A1AA' }} stroke="#262626" />
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: '#0D0D0D',
+                        borderColor: '#262626',
+                        color: '#F5F5F5',
+                        fontSize: '12px',
+                        fontFamily: 'JetBrains Mono, monospace',
+                      }}
+                      formatter={(v) => `${Number(v ?? 0)} / 100`}
+                    />
+                    <Area type="monotone" dataKey="score" stroke="#22C55E" strokeWidth={2} fill="#22C55E" fillOpacity={0.14} />
                   </AreaChart>
                 </ResponsiveContainer>
               </div>
@@ -384,18 +432,20 @@ export function RiskAssessmentModule({ role }: { role: UserRole }) {
           </div>
 
           {/* Recorded Risk Change Log */}
-          <div className="bg-white border border-[#E2E8F0] rounded-lg overflow-hidden">
-            <div className="px-6 py-4 border-b border-[#E2E8F0]">
-              <h3 className="text-sm font-semibold text-[#0F172A]">Timestamped Risk Assessment History</h3>
+          <div className="bg-[#0D0D0D] border border-[#262626] overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[#262626] bg-[#050505]">
+              <h3 className="font-mono text-xs font-bold uppercase text-[#F5F5F5]">
+                Timestamped Risk Assessment History
+              </h3>
             </div>
             {timeline.length === 0 ? (
-              <p className="p-6 text-xs text-[#64748B]">No historical transitions logged yet.</p>
+              <p className="p-6 font-mono text-xs text-[#A1A1AA]">No historical transitions logged yet.</p>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
-                    <tr className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[11px] font-semibold uppercase tracking-wide text-[#64748B]">
-                      <th className="py-3 px-4">Recorded At</th>
+                    <tr className="bg-[#050505] border-b border-[#262626] font-mono text-[11px] font-semibold uppercase text-[#A1A1AA]">
+                      <th className="py-3 px-4">Recorded At (UTC)</th>
                       <th className="py-3 px-4">Vendor</th>
                       <th className="py-3 px-4 text-right">Score</th>
                       <th className="py-3 px-4 text-right">Delta</th>
@@ -403,22 +453,22 @@ export function RiskAssessmentModule({ role }: { role: UserRole }) {
                       <th className="py-3 px-4">Trigger Event &amp; Explanation</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#E2E8F0] text-xs">
+                  <tbody className="divide-y divide-[#262626] text-xs">
                     {[...timeline].reverse().map((h) => (
-                      <tr key={h.id} className="hover:bg-[#F8FAFC]">
-                        <td className="py-3 px-4 font-mono text-[11px] text-[#0F172A] whitespace-nowrap">
+                      <tr key={h.id} className="hover:bg-[#141414]">
+                        <td className="py-3 px-4 font-mono text-[11px] text-[#F5F5F5] whitespace-nowrap">
                           {formatUtcTimestamp(h.recorded_at)}
                         </td>
-                        <td className="py-3 px-4 font-semibold text-[#0F172A]">
+                        <td className="py-3 px-4 font-mono font-bold text-[#F5F5F5]">
                           {h.vendor_name}
-                          {h.is_demo === 1 && <span className="ml-1.5 font-mono text-[10px] text-[#64748B]">[DEMO]</span>}
+                          {h.is_demo === 1 && <span className="ml-1.5 text-[10px] font-normal text-[#A1A1AA]">[DEMO]</span>}
                         </td>
-                        <td className="py-3 px-4 text-right font-mono font-bold text-[#0F172A] tabular-nums">
+                        <td className="py-3 px-4 text-right font-mono font-bold text-[#F5F5F5] tabular-nums">
                           {h.risk_score}/100
                         </td>
                         <td
-                          className={`py-3 px-4 text-right font-mono font-semibold tabular-nums ${
-                            h.score_delta > 0 ? 'text-[#DC2626]' : h.score_delta < 0 ? 'text-[#16A34A]' : 'text-[#64748B]'
+                          className={`py-3 px-4 text-right font-mono font-bold tabular-nums ${
+                            h.score_delta > 0 ? 'text-[#EF4444]' : h.score_delta < 0 ? 'text-[#22C55E]' : 'text-[#A1A1AA]'
                           }`}
                         >
                           {h.score_delta > 0 ? `+${h.score_delta}` : h.score_delta}
@@ -427,8 +477,8 @@ export function RiskAssessmentModule({ role }: { role: UserRole }) {
                           <StatusIndicator label={h.risk_category} />
                         </td>
                         <td className="py-3 px-4">
-                          <div className="font-semibold text-[#0F172A]">{h.trigger_event}</div>
-                          <div className="text-[#64748B] mt-0.5">{h.explanation}</div>
+                          <div className="font-semibold text-[#F5F5F5]">{h.trigger_event}</div>
+                          <div className="text-[#A1A1AA] mt-0.5">{h.explanation}</div>
                         </td>
                       </tr>
                     ))}
@@ -443,10 +493,10 @@ export function RiskAssessmentModule({ role }: { role: UserRole }) {
       {/* SUBTAB 3: RISK WHAT-IF SIMULATOR (COMPANY ONLY) */}
       {subTab === 'simulator' && role === 'company' && (
         <div className="space-y-6">
-          <div className="p-4 bg-blue-50 border border-blue-200 rounded-lg text-xs text-[#1D4ED8] flex items-center justify-between gap-4">
+          <div className="p-4 bg-[#22C55E]/10 border border-[#22C55E]/50 text-xs text-[#F5F5F5] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
-              <strong>Hypothetical Scenario Simulation Mode:</strong> Adjusting sliders or counters models potential risk
-              impact using the exact deterministic risk engine without modifying live vendor scores, databases, or creating real incidents.
+              <strong className="font-mono text-[#22C55E] uppercase">NON-PERSISTENT SIMULATION MODE:</strong>{' '}
+              Adjusting scenario counters models hypothetical risk exposure using the exact deterministic risk engine without altering live database scores.
             </div>
             <button
               type="button"
@@ -454,22 +504,24 @@ export function RiskAssessmentModule({ role }: { role: UserRole }) {
                 setScenario(DEFAULT_SCENARIO);
                 runSimulation(simVendorId, DEFAULT_SCENARIO);
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-blue-200 text-[#1D4ED8] font-semibold rounded cursor-pointer shrink-0"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#050505] border border-[#262626] hover:border-[#22C55E] font-mono text-xs font-bold text-[#F5F5F5] cursor-pointer shrink-0"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              <span>Reset Scenario</span>
+              <span>RESET SCENARIO</span>
             </button>
           </div>
 
           <div className="grid lg:grid-cols-12 gap-6">
             {/* Simulator Controls */}
-            <div className="lg:col-span-5 bg-white border border-[#E2E8F0] rounded-lg p-6 space-y-4">
+            <div className="lg:col-span-5 bg-[#0D0D0D] border border-[#262626] p-5 space-y-4">
               <div>
-                <label className="block text-xs font-semibold text-[#0F172A] mb-1">Select Vendor to Model</label>
+                <label className="block font-mono text-[11px] font-semibold uppercase text-[#A1A1AA] mb-1">
+                  Select Vendor to Model
+                </label>
                 <select
                   value={simVendorId}
                   onChange={(e) => setSimVendorId(Number(e.target.value))}
-                  className="w-full px-3 py-2 text-sm border border-[#E2E8F0] rounded-md bg-white"
+                  className="w-full px-3 py-2 font-mono text-xs text-[#F5F5F5] border border-[#262626] bg-[#050505] focus:border-[#22C55E] focus:outline-none"
                 >
                   {assessments.map((a) => (
                     <option key={a.vendor_id} value={a.vendor_id}>
@@ -481,7 +533,9 @@ export function RiskAssessmentModule({ role }: { role: UserRole }) {
 
               <div className="grid grid-cols-2 gap-3 text-xs">
                 <div>
-                  <label className="block font-semibold text-[#0F172A] mb-1">Additional Delayed Projects</label>
+                  <label className="block font-mono text-[10px] uppercase text-[#A1A1AA] mb-1">
+                    Added Delayed Projects
+                  </label>
                   <input
                     type="number"
                     min={0}
@@ -490,11 +544,13 @@ export function RiskAssessmentModule({ role }: { role: UserRole }) {
                     onChange={(e) =>
                       setScenario({ ...scenario, additionalDelayedProjects: Math.max(0, Number(e.target.value)) })
                     }
-                    className="w-full px-3 py-1.5 font-mono border border-[#E2E8F0] rounded-md"
+                    className="w-full px-3 py-1.5 font-mono text-[#F5F5F5] bg-[#050505] border border-[#262626] focus:border-[#22C55E] focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-[#0F172A] mb-1">Additional Overdue Milestones</label>
+                  <label className="block font-mono text-[10px] uppercase text-[#A1A1AA] mb-1">
+                    Added Overdue Milestones
+                  </label>
                   <input
                     type="number"
                     min={0}
@@ -503,11 +559,13 @@ export function RiskAssessmentModule({ role }: { role: UserRole }) {
                     onChange={(e) =>
                       setScenario({ ...scenario, additionalOverdueMilestones: Math.max(0, Number(e.target.value)) })
                     }
-                    className="w-full px-3 py-1.5 font-mono border border-[#E2E8F0] rounded-md"
+                    className="w-full px-3 py-1.5 font-mono text-[#F5F5F5] bg-[#050505] border border-[#262626] focus:border-[#22C55E] focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-[#0F172A] mb-1">Added Expired Compliance Docs</label>
+                  <label className="block font-mono text-[10px] uppercase text-[#A1A1AA] mb-1">
+                    Added Expired Docs
+                  </label>
                   <input
                     type="number"
                     min={0}
@@ -516,11 +574,13 @@ export function RiskAssessmentModule({ role }: { role: UserRole }) {
                     onChange={(e) =>
                       setScenario({ ...scenario, additionalExpiredDocs: Math.max(0, Number(e.target.value)) })
                     }
-                    className="w-full px-3 py-1.5 font-mono border border-[#E2E8F0] rounded-md"
+                    className="w-full px-3 py-1.5 font-mono text-[#F5F5F5] bg-[#050505] border border-[#262626] focus:border-[#22C55E] focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-[#0F172A] mb-1">Added Expiring Docs (14d)</label>
+                  <label className="block font-mono text-[10px] uppercase text-[#A1A1AA] mb-1">
+                    Added Expiring Docs (14d)
+                  </label>
                   <input
                     type="number"
                     min={0}
@@ -529,11 +589,13 @@ export function RiskAssessmentModule({ role }: { role: UserRole }) {
                     onChange={(e) =>
                       setScenario({ ...scenario, additionalExpiringDocs: Math.max(0, Number(e.target.value)) })
                     }
-                    className="w-full px-3 py-1.5 font-mono border border-[#E2E8F0] rounded-md"
+                    className="w-full px-3 py-1.5 font-mono text-[#F5F5F5] bg-[#050505] border border-[#262626] focus:border-[#22C55E] focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-[#0F172A] mb-1">Added Critical Incidents</label>
+                  <label className="block font-mono text-[10px] uppercase text-[#A1A1AA] mb-1">
+                    Added Critical Incidents
+                  </label>
                   <input
                     type="number"
                     min={0}
@@ -542,11 +604,13 @@ export function RiskAssessmentModule({ role }: { role: UserRole }) {
                     onChange={(e) =>
                       setScenario({ ...scenario, additionalCriticalIncidents: Math.max(0, Number(e.target.value)) })
                     }
-                    className="w-full px-3 py-1.5 font-mono border border-[#E2E8F0] rounded-md"
+                    className="w-full px-3 py-1.5 font-mono text-[#F5F5F5] bg-[#050505] border border-[#262626] focus:border-[#22C55E] focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-[#0F172A] mb-1">Added High Incidents</label>
+                  <label className="block font-mono text-[10px] uppercase text-[#A1A1AA] mb-1">
+                    Added High Incidents
+                  </label>
                   <input
                     type="number"
                     min={0}
@@ -555,11 +619,13 @@ export function RiskAssessmentModule({ role }: { role: UserRole }) {
                     onChange={(e) =>
                       setScenario({ ...scenario, additionalHighIncidents: Math.max(0, Number(e.target.value)) })
                     }
-                    className="w-full px-3 py-1.5 font-mono border border-[#E2E8F0] rounded-md"
+                    className="w-full px-3 py-1.5 font-mono text-[#F5F5F5] bg-[#050505] border border-[#262626] focus:border-[#22C55E] focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-[#0F172A] mb-1">Repeated Operational Failures</label>
+                  <label className="block font-mono text-[10px] uppercase text-[#A1A1AA] mb-1">
+                    Repeated Failures
+                  </label>
                   <input
                     type="number"
                     min={0}
@@ -568,20 +634,22 @@ export function RiskAssessmentModule({ role }: { role: UserRole }) {
                     onChange={(e) =>
                       setScenario({ ...scenario, repeatedOperationalFailures: Math.max(0, Number(e.target.value)) })
                     }
-                    className="w-full px-3 py-1.5 font-mono border border-[#E2E8F0] rounded-md"
+                    className="w-full px-3 py-1.5 font-mono text-[#F5F5F5] bg-[#050505] border border-[#262626] focus:border-[#22C55E] focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-[#0F172A] mb-1">Simulated Avg Rating (1–5)</label>
+                  <label className="block font-mono text-[10px] uppercase text-[#A1A1AA] mb-1">
+                    Hypothetical Avg Rating
+                  </label>
                   <select
-                    value={scenario.overrideAvgRating === null ? '' : String(scenario.overrideAvgRating)}
+                    value={scenario.hypotheticalAvgRating === null ? '' : String(scenario.hypotheticalAvgRating)}
                     onChange={(e) =>
                       setScenario({
                         ...scenario,
-                        overrideAvgRating: e.target.value === '' ? null : Number(e.target.value),
+                        hypotheticalAvgRating: e.target.value === '' ? null : Number(e.target.value),
                       })
                     }
-                    className="w-full px-3 py-1.5 font-mono border border-[#E2E8F0] rounded-md bg-white"
+                    className="w-full px-3 py-1.5 font-mono text-[#F5F5F5] border border-[#262626] bg-[#050505] focus:border-[#22C55E] focus:outline-none"
                   >
                     <option value="">Keep Actual Rating</option>
                     <option value="2.0">2.0 ★ (Poor)</option>
@@ -596,64 +664,64 @@ export function RiskAssessmentModule({ role }: { role: UserRole }) {
                 type="button"
                 disabled={simLoading}
                 onClick={() => runSimulation(simVendorId, scenario)}
-                className="w-full py-2.5 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-md cursor-pointer"
+                className="w-full py-2.5 font-mono text-xs font-bold text-black bg-[#22C55E] hover:bg-[#16A34A] cursor-pointer"
               >
-                {simLoading ? 'Simulating Scenario...' : 'Run Hypothetical Simulation'}
+                {simLoading ? 'SIMULATING SCENARIO...' : 'RUN HYPOTHETICAL SIMULATION'}
               </button>
             </div>
 
             {/* Simulator Results Comparison */}
-            <div className="lg:col-span-7 bg-white border border-[#E2E8F0] rounded-lg p-6 space-y-5">
+            <div className="lg:col-span-7 bg-[#0D0D0D] border border-[#262626] p-6 space-y-5">
               {!simResult ? (
-                <p className="text-xs text-[#64748B] py-12 text-center">
-                  Select a vendor and run simulation to inspect hypothetical risk exposure.
+                <p className="font-mono text-xs text-[#A1A1AA] py-12 text-center">
+                  SELECT A VENDOR AND RUN SIMULATION TO INSPECT HYPOTHETICAL EXPOSURE
                 </p>
               ) : (
                 <>
-                  <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-[#E2E8F0]">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-[#262626]">
                     <div>
-                      <p className="text-[11px] font-mono font-semibold text-[#1D4ED8] uppercase">
+                      <p className="font-mono text-[11px] font-bold text-[#22C55E] uppercase">
                         HYPOTHETICAL SIMULATION OUTPUT · NON-PERSISTENT
                       </p>
-                      <h3 className="text-base font-bold text-[#0F172A] mt-0.5">{simResult.vendorName}</h3>
+                      <h3 className="font-mono text-base font-bold text-[#F5F5F5] mt-0.5">{simResult.vendorName}</h3>
                     </div>
                     <div
-                      className={`px-3 py-1 font-mono text-xs font-bold rounded border ${
+                      className={`px-3 py-1 font-mono text-xs font-bold border ${
                         simResult.scoreDelta > 0
-                          ? 'bg-red-50 text-[#DC2626] border-red-200'
+                          ? 'bg-[#EF4444]/10 text-[#EF4444] border-[#EF4444]/50'
                           : simResult.scoreDelta < 0
-                          ? 'bg-green-50 text-[#16A34A] border-green-200'
-                          : 'bg-[#F8FAFC] text-[#64748B] border-[#E2E8F0]'
+                          ? 'bg-[#22C55E]/10 text-[#22C55E] border-[#22C55E]/50'
+                          : 'bg-[#050505] text-[#A1A1AA] border-[#262626]'
                       }`}
                     >
-                      Projected Delta: {simResult.scoreDelta > 0 ? `+${simResult.scoreDelta}` : simResult.scoreDelta} pts
+                      DELTA: {simResult.scoreDelta > 0 ? `+${simResult.scoreDelta}` : simResult.scoreDelta} PTS
                     </div>
                   </div>
 
                   <div className="grid sm:grid-cols-2 gap-4">
-                    <div className="p-4 bg-[#F8FAFC] border border-[#E2E8F0] rounded-md">
-                      <p className="text-[11px] font-semibold uppercase text-[#64748B]">Actual Live Standing</p>
+                    <div className="p-4 bg-[#050505] border border-[#262626]">
+                      <p className="font-mono text-[10px] uppercase text-[#A1A1AA]">Actual Live Standing</p>
                       <div className="mt-2 flex items-center justify-between">
-                        <span className="text-3xl font-bold font-mono text-[#0F172A] tabular-nums">
+                        <span className="text-3xl font-bold font-mono text-[#F5F5F5] tabular-nums">
                           {simResult.current.riskScore}
-                          <span className="text-xs font-normal text-[#64748B]">/100</span>
+                          <span className="text-xs font-normal text-[#A1A1AA]">/100</span>
                         </span>
                         <StatusIndicator label={simResult.current.riskCategory} />
                       </div>
                     </div>
 
-                    <div className="p-4 bg-blue-50/50 border border-blue-200 rounded-md">
-                      <p className="text-[11px] font-semibold uppercase text-[#1D4ED8]">Simulated Hypothetical Score</p>
+                    <div className="p-4 bg-[#050505] border border-[#22C55E]/60">
+                      <p className="font-mono text-[10px] uppercase text-[#22C55E]">Simulated Hypothetical Score</p>
                       <div className="mt-2 flex items-center justify-between">
-                        <span className="text-3xl font-bold font-mono text-[#0F172A] tabular-nums">
+                        <span className="text-3xl font-bold font-mono text-[#F5F5F5] tabular-nums">
                           {simResult.simulated.riskScore}
-                          <span className="text-xs font-normal text-[#64748B]">/100</span>
+                          <span className="text-xs font-normal text-[#A1A1AA]">/100</span>
                         </span>
                         <StatusIndicator label={simResult.simulated.riskCategory} />
                       </div>
                       {simResult.categoryChanged && (
-                        <p className="mt-1.5 text-[11px] font-semibold text-[#DC2626]">
-                          Risk Tier Escalation: {simResult.current.riskCategory} → {simResult.simulated.riskCategory}
+                        <p className="mt-2 font-mono text-[11px] font-bold text-[#EF4444]">
+                          TIER ESCALATION: {simResult.current.riskCategory} -&gt; {simResult.simulated.riskCategory}
                         </p>
                       )}
                     </div>
@@ -661,14 +729,14 @@ export function RiskAssessmentModule({ role }: { role: UserRole }) {
 
                   {simResult.addedDrivers.length > 0 && (
                     <div>
-                      <h4 className="text-xs font-semibold uppercase tracking-wide text-[#64748B] mb-2">
+                      <h4 className="font-mono text-xs font-bold uppercase text-[#A1A1AA] mb-2">
                         Simulated Risk Drivers Applied
                       </h4>
                       <div className="flex flex-wrap gap-2">
                         {simResult.addedDrivers.map((d, idx) => (
                           <span
                             key={idx}
-                            className="px-2.5 py-1 text-xs font-mono bg-amber-50 text-[#D97706] border border-amber-200 rounded"
+                            className="px-2.5 py-1 text-xs font-mono bg-[#F59E0B]/10 text-[#F59E0B] border border-[#F59E0B]/50"
                           >
                             {d}
                           </span>
@@ -678,16 +746,16 @@ export function RiskAssessmentModule({ role }: { role: UserRole }) {
                   )}
 
                   <div>
-                    <h4 className="text-xs font-semibold uppercase tracking-wide text-[#64748B] mb-2">
+                    <h4 className="font-mono text-xs font-bold uppercase text-[#A1A1AA] mb-2">
                       Simulated Explanation &amp; Preventive Mitigations
                     </h4>
-                    <p className="text-xs text-[#0F172A] p-3 bg-[#F8FAFC] border border-[#E2E8F0] rounded">
+                    <p className="text-xs text-[#F5F5F5] p-3 bg-[#050505] border border-[#262626] leading-relaxed">
                       {simResult.simulated.explanation}
                     </p>
-                    <ul className="mt-3 space-y-1.5 text-xs text-[#64748B]">
+                    <ul className="mt-3 space-y-1.5 text-xs text-[#A1A1AA]">
                       {simResult.simulated.recommendations.map((r, i) => (
                         <li key={i} className="flex items-start gap-2">
-                          <span className="font-mono text-[#1D4ED8] font-semibold">0{i + 1}.</span>
+                          <span className="font-mono text-[#22C55E] font-bold">0{i + 1}.</span>
                           <span>{r}</span>
                         </li>
                       ))}
@@ -719,6 +787,13 @@ export function ComplianceModule({ role }: { role: UserRole }) {
   });
   const [file, setFile] = useState<File | null>(null);
 
+  // Company review modal
+  const [reviewDoc, setReviewDoc] = useState<ComplianceDocument | null>(null);
+  const [reviewForm, setReviewForm] = useState({
+    review_status: 'Verified' as 'Pending Review' | 'Verified' | 'Rejected',
+    review_notes: '',
+  });
+
   async function loadDocs() {
     setLoading(true);
     try {
@@ -738,6 +813,7 @@ export function ComplianceModule({ role }: { role: UserRole }) {
   async function handleSaveDoc(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
+    setFeedback(null);
     try {
       const fd = new FormData();
       fd.append('document_name', docForm.document_name);
@@ -764,6 +840,24 @@ export function ComplianceModule({ role }: { role: UserRole }) {
     }
   }
 
+  async function handleReviewDoc(e: React.FormEvent) {
+    e.preventDefault();
+    if (!reviewDoc) return;
+    setError(null);
+    setFeedback(null);
+    try {
+      const res = await apiRequest<{ message: string }>(`/api/compliance/${reviewDoc.id}/review`, {
+        method: 'PATCH',
+        body: JSON.stringify(reviewForm),
+      });
+      setReviewDoc(null);
+      setFeedback(res.message + ' Vendor risk & verification audit updated.');
+      await loadDocs();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to review compliance document.');
+    }
+  }
+
   async function handleDelete(id: number) {
     try {
       await apiRequest(`/api/compliance/${id}`, { method: 'DELETE' });
@@ -776,83 +870,96 @@ export function ComplianceModule({ role }: { role: UserRole }) {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-bold text-[#0F172A]">Compliance &amp; Document Vault</h2>
-          <p className="text-sm text-[#64748B]">
-            {role === 'vendor'
-              ? 'Upload certifications and licenses. Expiring or expired documents automatically impact your risk score.'
-              : 'Inspect vendor compliance certifications, expiry dates, and download uploaded evidence files.'}
-          </p>
+      <TerminalSectionHeader
+        prefix={role === 'company' ? '> COMPANY // COMPLIANCE_MONITOR' : '> VENDOR // COMPLIANCE_VAULT'}
+        title="[02] COMPLIANCE_MONITOR_&_VAULT"
+        subtitle={
+          role === 'vendor'
+            ? 'Upload certifications and regulatory licenses. Expiring, expired, or unverified documents directly impact risk and confidence.'
+            : 'Inspect vendor compliance certifications, review & verify authenticity, and download uploaded evidence artifacts.'
+        }
+        actions={
+          role === 'vendor' ? (
+            <button
+              type="button"
+              onClick={() => {
+                setEditingDoc(null);
+                setDocForm({
+                  document_name: '',
+                  category: 'Security & Privacy',
+                  expiry_date: new Date(Date.now() + 180 * 86400000).toISOString().slice(0, 10),
+                  notes: '',
+                });
+                setFile(null);
+                setModalOpen(true);
+              }}
+              className="inline-flex items-center gap-2 px-4 py-2 font-mono text-xs font-bold text-black bg-[#22C55E] hover:bg-[#16A34A] whitespace-nowrap cursor-pointer"
+            >
+              <FileUp className="w-3.5 h-3.5" />
+              <span>UPLOAD DOCUMENT</span>
+            </button>
+          ) : undefined
+        }
+      />
+
+      {error && (
+        <div className="p-3 bg-[#EF4444]/10 border border-[#EF4444]/50 font-mono text-xs text-[#EF4444]">
+          [ERROR] {error}
         </div>
-
-        {role === 'vendor' && (
-          <button
-            type="button"
-            onClick={() => {
-              setEditingDoc(null);
-              setDocForm({
-                document_name: '',
-                category: 'Security & Privacy',
-                expiry_date: new Date(Date.now() + 180 * 86400000).toISOString().slice(0, 10),
-                notes: '',
-              });
-              setFile(null);
-              setModalOpen(true);
-            }}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-md whitespace-nowrap cursor-pointer"
-          >
-            <FileUp className="w-4 h-4" />
-            <span>Upload Document</span>
-          </button>
-        )}
-      </div>
-
-      {error && <div className="p-3 bg-red-50 border border-red-200 rounded-md text-xs text-[#DC2626]">{error}</div>}
+      )}
       {feedback && (
-        <div className="p-3 bg-green-50 border border-green-200 rounded-md text-xs text-[#16A34A]">{feedback}</div>
+        <div className="p-3 bg-[#22C55E]/10 border border-[#22C55E]/50 font-mono text-xs text-[#22C55E]">
+          [OK] {feedback}
+        </div>
       )}
 
       {loading ? (
-        <div className="h-48 bg-white border border-[#E2E8F0] rounded-lg animate-pulse" />
+        <div className="h-48 bg-[#0D0D0D] border border-[#262626] animate-pulse" />
       ) : docs.length === 0 ? (
         <EmptyState
           title="No compliance documents uploaded"
           description="Upload SOC2, ISO, insurance, or regulatory certificates to maintain Valid standing."
         />
       ) : (
-        <div className="bg-white border border-[#E2E8F0] rounded-lg overflow-hidden">
+        <div className="bg-[#0D0D0D] border border-[#262626] overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[11px] font-semibold uppercase tracking-wide text-[#64748B]">
-                  <th className="py-3 px-4">Document</th>
+                <tr className="bg-[#050505] border-b border-[#262626] font-mono text-[11px] font-semibold uppercase text-[#A1A1AA]">
+                  <th className="py-3 px-4">Document &amp; Review Notes</th>
                   {role === 'company' && <th className="py-3 px-4">Vendor</th>}
                   <th className="py-3 px-4">Category</th>
-                  <th className="py-3 px-4">Upload Date</th>
-                  <th className="py-3 px-4">Expiry Date</th>
-                  <th className="py-3 px-4">Status</th>
+                  <th className="py-3 px-4">Expiry</th>
+                  <th className="py-3 px-4">Expiry State</th>
+                  <th className="py-3 px-4">Verification</th>
                   <th className="py-3 px-4 text-right">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#E2E8F0] text-sm">
+              <tbody className="divide-y divide-[#262626] text-sm">
                 {docs.map((d) => (
-                  <tr key={d.id} className="hover:bg-[#F8FAFC]">
-                    <td className="py-3.5 px-4">
-                      <div className="font-semibold text-[#0F172A]">{d.document_name}</div>
+                  <tr key={d.id} className="hover:bg-[#141414]">
+                    <td className="py-3.5 px-4 max-w-xs">
+                      <div className="font-mono text-xs font-bold text-[#F5F5F5]">{d.document_name}</div>
                       {d.original_filename && (
-                        <div className="text-xs text-[#64748B] font-mono">{d.original_filename}</div>
+                        <div className="text-[11px] text-[#A1A1AA] font-mono">{d.original_filename}</div>
                       )}
-                      {d.notes && <div className="text-xs text-[#64748B] mt-0.5">{d.notes}</div>}
+                      {d.notes && <div className="text-xs text-[#A1A1AA] mt-0.5">{d.notes}</div>}
+                      {d.review_notes && (
+                        <div className="mt-1 p-1.5 bg-[#050505] border border-[#262626] font-mono text-[10px] text-[#A1A1AA]">
+                          REVIEW: {d.review_notes}
+                        </div>
+                      )}
                     </td>
-                    {role === 'company' && <td className="py-3.5 px-4 text-xs text-[#0F172A]">{d.vendor_name}</td>}
-                    <td className="py-3.5 px-4 text-xs text-[#64748B]">{d.category}</td>
-                    <td className="py-3.5 px-4 text-xs font-mono tabular-nums text-[#64748B]">{d.upload_date}</td>
-                    <td className="py-3.5 px-4 text-xs font-mono tabular-nums font-semibold text-[#0F172A]">
+                    {role === 'company' && <td className="py-3.5 px-4 text-xs text-[#F5F5F5]">{d.vendor_name}</td>}
+                    <td className="py-3.5 px-4 text-xs text-[#A1A1AA]">{d.category}</td>
+                    <td className="py-3.5 px-4 text-xs font-mono tabular-nums font-bold text-[#F5F5F5]">
                       {d.expiry_date}
                     </td>
                     <td className="py-3.5 px-4">
                       <StatusIndicator label={d.status} />
+                    </td>
+                    <td className="py-3.5 px-4">
+                      <StatusIndicator label={d.review_status || 'Pending Review'} />
                     </td>
                     <td className="py-3.5 px-4 text-right">
                       <div className="flex items-center justify-end gap-2">
@@ -860,10 +967,26 @@ export function ComplianceModule({ role }: { role: UserRole }) {
                           <button
                             type="button"
                             onClick={() => downloadProtectedFile(`/api/compliance/${d.id}/download`, d.original_filename)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-[#0F172A] bg-[#F8FAFC] hover:bg-slate-100 border border-[#E2E8F0] rounded cursor-pointer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 font-mono text-[11px] font-semibold text-[#F5F5F5] bg-[#050505] hover:bg-[#171717] border border-[#262626] cursor-pointer"
                           >
-                            <Download className="w-3.5 h-3.5" />
-                            <span>File</span>
+                            <Download className="w-3 h-3" />
+                            <span>FILE</span>
+                          </button>
+                        )}
+                        {role === 'company' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setReviewDoc(d);
+                              setReviewForm({
+                                review_status: d.review_status || 'Verified',
+                                review_notes: d.review_notes || '',
+                              });
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 font-mono text-[11px] font-bold text-black bg-[#22C55E] hover:bg-[#16A34A] cursor-pointer whitespace-nowrap"
+                          >
+                            <ShieldCheck className="w-3 h-3" />
+                            <span>VERIFY</span>
                           </button>
                         )}
                         {role === 'vendor' && (
@@ -881,14 +1004,14 @@ export function ComplianceModule({ role }: { role: UserRole }) {
                                 setFile(null);
                                 setModalOpen(true);
                               }}
-                              className="px-2.5 py-1 text-xs font-semibold text-[#0F172A] bg-[#F8FAFC] hover:bg-slate-100 border border-[#E2E8F0] rounded cursor-pointer"
+                              className="px-2.5 py-1 font-mono text-[11px] font-semibold text-[#F5F5F5] bg-[#050505] hover:bg-[#171717] border border-[#262626] cursor-pointer"
                             >
-                              Replace
+                              REPLACE
                             </button>
                             <button
                               type="button"
                               onClick={() => handleDelete(d.id)}
-                              className="p-1.5 text-[#DC2626] bg-red-50 hover:bg-red-100 rounded cursor-pointer"
+                              className="p-1.5 text-[#EF4444] bg-[#EF4444]/10 border border-[#EF4444]/40 hover:bg-[#EF4444]/20 cursor-pointer"
                               title="Delete"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
@@ -905,6 +1028,7 @@ export function ComplianceModule({ role }: { role: UserRole }) {
         </div>
       )}
 
+      {/* Vendor Upload / Replace Modal */}
       <Modal
         open={modalOpen}
         onClose={() => setModalOpen(false)}
@@ -913,23 +1037,27 @@ export function ComplianceModule({ role }: { role: UserRole }) {
       >
         <form onSubmit={handleSaveDoc} className="space-y-3.5 text-sm">
           <div>
-            <label className="block text-xs font-semibold text-[#0F172A] mb-1">Document Name</label>
+            <label className="block font-mono text-[11px] font-semibold uppercase text-[#A1A1AA] mb-1">
+              Document Name
+            </label>
             <input
               type="text"
               required
               value={docForm.document_name}
               onChange={(e) => setDocForm({ ...docForm, document_name: e.target.value })}
               placeholder="e.g., SOC2 Type II Report 2026"
-              className="w-full px-3 py-2 border border-[#E2E8F0] rounded-md"
+              className="w-full px-3 py-2 text-xs text-[#F5F5F5] bg-[#050505] border border-[#262626] focus:border-[#22C55E] focus:outline-none"
             />
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-semibold text-[#0F172A] mb-1">Category</label>
+              <label className="block font-mono text-[11px] font-semibold uppercase text-[#A1A1AA] mb-1">
+                Category
+              </label>
               <select
                 value={docForm.category}
                 onChange={(e) => setDocForm({ ...docForm, category: e.target.value })}
-                className="w-full px-3 py-2 border border-[#E2E8F0] rounded-md bg-white"
+                className="w-full px-3 py-2 text-xs text-[#F5F5F5] bg-[#050505] border border-[#262626] focus:border-[#22C55E] focus:outline-none"
               >
                 <option>Security &amp; Privacy</option>
                 <option>Insurance</option>
@@ -939,46 +1067,107 @@ export function ComplianceModule({ role }: { role: UserRole }) {
               </select>
             </div>
             <div>
-              <label className="block text-xs font-semibold text-[#0F172A] mb-1">Expiry Date</label>
+              <label className="block font-mono text-[11px] font-semibold uppercase text-[#A1A1AA] mb-1">
+                Expiry Date
+              </label>
               <input
                 type="date"
                 required
                 value={docForm.expiry_date}
                 onChange={(e) => setDocForm({ ...docForm, expiry_date: e.target.value })}
-                className="w-full px-3 py-2 border border-[#E2E8F0] rounded-md"
+                className="w-full px-3 py-2 text-xs font-mono text-[#F5F5F5] bg-[#050505] border border-[#262626] focus:border-[#22C55E] focus:outline-none"
               />
             </div>
           </div>
           <div>
-            <label className="block text-xs font-semibold text-[#0F172A] mb-1">Attach File (Optional)</label>
+            <label className="block font-mono text-[11px] font-semibold uppercase text-[#A1A1AA] mb-1">
+              Attach File (Optional)
+            </label>
             <input
               type="file"
               onChange={(e) => setFile(e.target.files?.[0] || null)}
-              className="w-full text-xs text-[#64748B] file:mr-3 file:py-1.5 file:px-3 file:rounded file:border file:border-[#E2E8F0] file:bg-[#F8FAFC] file:text-[#0F172A]"
+              className="w-full text-xs text-[#A1A1AA] file:mr-3 file:py-1.5 file:px-3 file:border file:border-[#262626] file:bg-[#050505] file:text-[#F5F5F5] file:font-mono"
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-[#0F172A] mb-1">Notes</label>
+            <label className="block font-mono text-[11px] font-semibold uppercase text-[#A1A1AA] mb-1">Notes</label>
             <textarea
               rows={2}
               value={docForm.notes}
               onChange={(e) => setDocForm({ ...docForm, notes: e.target.value })}
-              className="w-full px-3 py-2 border border-[#E2E8F0] rounded-md"
+              className="w-full px-3 py-2 text-xs text-[#F5F5F5] bg-[#050505] border border-[#262626] focus:border-[#22C55E] focus:outline-none"
             />
           </div>
           <div className="flex justify-end gap-3 pt-2">
             <button
               type="button"
               onClick={() => setModalOpen(false)}
-              className="px-4 py-2 text-xs font-semibold text-[#64748B] bg-[#F8FAFC] border border-[#E2E8F0] rounded-md cursor-pointer"
+              className="px-4 py-2 font-mono text-xs font-semibold text-[#A1A1AA] bg-[#050505] border border-[#262626] cursor-pointer"
             >
-              Cancel
+              CANCEL
             </button>
             <button
               type="submit"
-              className="px-4 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-md cursor-pointer"
+              className="px-4 py-2 font-mono text-xs font-bold text-black bg-[#22C55E] hover:bg-[#16A34A] cursor-pointer"
             >
-              Save Document
+              SAVE DOCUMENT
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Company Review / Verify Modal */}
+      <Modal
+        open={Boolean(reviewDoc)}
+        onClose={() => setReviewDoc(null)}
+        title={`Review Compliance Document: ${reviewDoc?.document_name || ''}`}
+        subtitle={reviewDoc ? `Vendor: ${reviewDoc.vendor_name} · Expiry: ${reviewDoc.expiry_date}` : ''}
+      >
+        <form onSubmit={handleReviewDoc} className="space-y-3.5 text-sm">
+          <div>
+            <label className="block font-mono text-[11px] font-semibold uppercase text-[#A1A1AA] mb-1">
+              Verification Status
+            </label>
+            <select
+              value={reviewForm.review_status}
+              onChange={(e) =>
+                setReviewForm({
+                  ...reviewForm,
+                  review_status: e.target.value as 'Pending Review' | 'Verified' | 'Rejected',
+                })
+              }
+              className="w-full px-3 py-2 font-mono text-xs text-[#F5F5F5] bg-[#050505] border border-[#262626] focus:border-[#22C55E] focus:outline-none"
+            >
+              <option value="Verified">Verified (Accepted)</option>
+              <option value="Pending Review">Pending Review</option>
+              <option value="Rejected">Rejected (Requires Resubmission)</option>
+            </select>
+          </div>
+          <div>
+            <label className="block font-mono text-[11px] font-semibold uppercase text-[#A1A1AA] mb-1">
+              Reviewer Audit Notes
+            </label>
+            <textarea
+              rows={3}
+              value={reviewForm.review_notes}
+              onChange={(e) => setReviewForm({ ...reviewForm, review_notes: e.target.value })}
+              placeholder="Document certificate issuer verification, coverage limits, or rejection reason..."
+              className="w-full px-3 py-2 text-xs text-[#F5F5F5] bg-[#050505] border border-[#262626] focus:border-[#22C55E] focus:outline-none"
+            />
+          </div>
+          <div className="flex justify-end gap-3 pt-2">
+            <button
+              type="button"
+              onClick={() => setReviewDoc(null)}
+              className="px-4 py-2 font-mono text-xs font-semibold text-[#A1A1AA] bg-[#050505] border border-[#262626] cursor-pointer"
+            >
+              CANCEL
+            </button>
+            <button
+              type="submit"
+              className="px-4 py-2 font-mono text-xs font-bold text-black bg-[#22C55E] hover:bg-[#16A34A] cursor-pointer"
+            >
+              SAVE VERIFICATION
             </button>
           </div>
         </form>
@@ -1002,6 +1191,7 @@ export function IncidentsModule({ role }: { role: UserRole }) {
     project_id: '',
     title: '',
     description: '',
+    root_cause: '',
     incident_date: new Date().toISOString().slice(0, 10),
     severity: 'Medium',
   });
@@ -1011,6 +1201,8 @@ export function IncidentsModule({ role }: { role: UserRole }) {
     status: 'Under Investigation',
     severity: 'Medium',
     resolution_details: '',
+    root_cause: '',
+    resolution_evidence: '',
   });
 
   async function loadAll() {
@@ -1045,6 +1237,7 @@ export function IncidentsModule({ role }: { role: UserRole }) {
   async function handleReportIncident(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
+    setFeedback(null);
     try {
       await apiRequest('/api/incidents', {
         method: 'POST',
@@ -1054,6 +1247,7 @@ export function IncidentsModule({ role }: { role: UserRole }) {
         }),
       });
       setReportModal(false);
+      setReportForm((prev) => ({ ...prev, title: '', description: '', root_cause: '' }));
       setFeedback('Incident reported. Vendor risk assessment updated and party notified.');
       await loadAll();
     } catch (e) {
@@ -1065,6 +1259,7 @@ export function IncidentsModule({ role }: { role: UserRole }) {
     e.preventDefault();
     if (!editingIncident) return;
     setError(null);
+    setFeedback(null);
     try {
       await apiRequest(`/api/incidents/${editingIncident.id}`, {
         method: 'PATCH',
@@ -1080,74 +1275,101 @@ export function IncidentsModule({ role }: { role: UserRole }) {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-bold text-[#0F172A]">Incident Management</h2>
-          <p className="text-sm text-[#64748B]">
-            Track SLA breaches, security events, and operational escalations tied directly to vendor risk scoring.
-          </p>
-        </div>
-
-        <div className="flex items-center gap-3">
-          <select
-            value={severityFilter}
-            onChange={(e) => setSeverityFilter(e.target.value)}
-            className="px-3 py-2 text-xs font-semibold border border-[#E2E8F0] rounded-md bg-white"
-          >
-            <option value="All">All Severities</option>
-            <option value="Critical">Critical</option>
-            <option value="High">High</option>
-            <option value="Medium">Medium</option>
-            <option value="Low">Low</option>
-          </select>
-
-          {role === 'company' && (
-            <button
-              type="button"
-              onClick={() => setReportModal(true)}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-md whitespace-nowrap cursor-pointer"
+      <TerminalSectionHeader
+        prefix={role === 'company' ? '> COMPANY // INCIDENTS' : '> VENDOR // INCIDENTS'}
+        title="[08] INCIDENT_RESPONSE_LEDGER"
+        subtitle="Track SLA breaches, security events, root-cause analyses, and verified resolution evidence tied directly to vendor risk scoring."
+        actions={
+          <div className="flex items-center gap-2.5">
+            <select
+              value={severityFilter}
+              onChange={(e) => setSeverityFilter(e.target.value)}
+              className="px-3 py-2 font-mono text-xs text-[#F5F5F5] border border-[#262626] bg-[#050505] focus:border-[#22C55E] focus:outline-none"
             >
-              <Plus className="w-4 h-4" />
-              <span>Report Incident</span>
-            </button>
-          )}
-        </div>
-      </div>
+              <option value="All">ALL_SEVERITIES</option>
+              <option value="Critical">Critical</option>
+              <option value="High">High</option>
+              <option value="Medium">Medium</option>
+              <option value="Low">Low</option>
+            </select>
 
-      {error && <div className="p-3 bg-red-50 border border-red-200 rounded-md text-xs text-[#DC2626]">{error}</div>}
+            {role === 'company' && (
+              <button
+                type="button"
+                onClick={() => setReportModal(true)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 font-mono text-xs font-bold text-black bg-[#22C55E] hover:bg-[#16A34A] whitespace-nowrap cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>REPORT INCIDENT</span>
+              </button>
+            )}
+          </div>
+        }
+      />
+
+      {error && (
+        <div className="p-3 bg-[#EF4444]/10 border border-[#EF4444]/50 font-mono text-xs text-[#EF4444]">
+          [ERROR] {error}
+        </div>
+      )}
       {feedback && (
-        <div className="p-3 bg-green-50 border border-green-200 rounded-md text-xs text-[#16A34A]">{feedback}</div>
+        <div className="p-3 bg-[#22C55E]/10 border border-[#22C55E]/50 font-mono text-xs text-[#22C55E]">
+          [OK] {feedback}
+        </div>
       )}
 
       {loading ? (
-        <div className="h-48 bg-white border border-[#E2E8F0] rounded-lg animate-pulse" />
+        <div className="h-48 bg-[#0D0D0D] border border-[#262626] animate-pulse" />
       ) : incidents.length === 0 ? (
         <EmptyState
           title="No incidents recorded"
-          description="Operational incidents logged by companies appear here with severity tracking and resolution notes."
+          description="Operational incidents logged by companies appear here with severity tracking, root-cause analysis, and resolution evidence."
         />
       ) : (
         <div className="space-y-4">
           {incidents.map((inc) => (
-            <div key={inc.id} className="bg-white border border-[#E2E8F0] rounded-lg p-6">
+            <div key={inc.id} className="bg-[#0D0D0D] border border-[#262626] p-5">
               <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
-                <div>
+                <div className="space-y-2 flex-1">
                   <div className="flex flex-wrap items-center gap-2.5">
-                    <span className="font-mono text-xs text-[#64748B]">INC-{String(inc.id).padStart(4, '0')}</span>
-                    <h3 className="text-base font-bold text-[#0F172A]">{inc.title}</h3>
+                    <span className="font-mono text-xs text-[#A1A1AA]">INC-{String(inc.id).padStart(4, '0')}</span>
+                    <h3 className="font-mono text-sm font-bold text-[#F5F5F5]">{inc.title}</h3>
                     <StatusIndicator label={inc.severity} />
                     <StatusIndicator label={inc.status} />
                   </div>
-                  <p className="text-xs font-mono text-[#64748B] mt-1">
-                    {role === 'company' ? `Vendor: ${inc.vendor_name}` : `Reported by: ${inc.company_name}`} · Date:{' '}
+                  <p className="font-mono text-[11px] text-[#A1A1AA]">
+                    {role === 'company' ? `VENDOR: ${inc.vendor_name}` : `REPORTED BY: ${inc.company_name}`} · DATE:{' '}
                     {inc.incident_date}
-                    {inc.project_title ? ` · Project: ${inc.project_title}` : ''}
+                    {inc.project_title ? ` · PROJECT: ${inc.project_title}` : ''}
                   </p>
-                  <p className="mt-3 text-sm text-[#0F172A]">{inc.description}</p>
-                  {inc.resolution_details && (
-                    <p className="mt-2.5 text-xs text-[#64748B] bg-[#F8FAFC] border border-[#E2E8F0] rounded p-3">
-                      <strong className="text-[#0F172A]">Resolution Notes:</strong> {inc.resolution_details}
-                    </p>
+                  <p className="text-sm text-[#F5F5F5] leading-relaxed">{inc.description}</p>
+
+                  {(inc.root_cause || inc.resolution_details || inc.resolution_evidence) && (
+                    <div className="grid sm:grid-cols-2 gap-3 pt-2 text-xs">
+                      {inc.root_cause && (
+                        <div className="p-3 bg-[#050505] border border-[#262626]">
+                          <p className="font-mono text-[10px] font-bold uppercase text-[#F59E0B]">Root Cause</p>
+                          <p className="text-[#F5F5F5] mt-1">{inc.root_cause}</p>
+                        </div>
+                      )}
+                      {inc.resolution_details && (
+                        <div className="p-3 bg-[#050505] border border-[#262626]">
+                          <p className="font-mono text-[10px] font-bold uppercase text-[#22C55E]">Resolution Notes</p>
+                          <p className="text-[#F5F5F5] mt-1">{inc.resolution_details}</p>
+                        </div>
+                      )}
+                      {inc.resolution_evidence && (
+                        <div className="sm:col-span-2 p-3 bg-[#050505] border border-[#22C55E]/40 flex items-start gap-2">
+                          <CheckCircle2 className="w-3.5 h-3.5 text-[#22C55E] shrink-0 mt-0.5" />
+                          <div>
+                            <p className="font-mono text-[10px] font-bold uppercase text-[#22C55E]">
+                              Resolution Verification Evidence
+                            </p>
+                            <p className="text-[#F5F5F5] mt-0.5">{inc.resolution_evidence}</p>
+                          </div>
+                        </div>
+                      )}
+                    </div>
                   )}
                 </div>
 
@@ -1160,11 +1382,13 @@ export function IncidentsModule({ role }: { role: UserRole }) {
                         status: inc.status,
                         severity: inc.severity,
                         resolution_details: inc.resolution_details || '',
+                        root_cause: inc.root_cause || '',
+                        resolution_evidence: inc.resolution_evidence || '',
                       });
                     }}
-                    className="px-3.5 py-1.5 text-xs font-semibold text-[#0F172A] bg-[#F8FAFC] hover:bg-slate-100 border border-[#E2E8F0] rounded-md shrink-0 cursor-pointer"
+                    className="px-3.5 py-1.5 font-mono text-xs font-semibold text-[#F5F5F5] bg-[#050505] hover:bg-[#171717] border border-[#262626] hover:border-[#22C55E] shrink-0 cursor-pointer"
                   >
-                    Update Status
+                    UPDATE INCIDENT
                   </button>
                 )}
               </div>
@@ -1183,11 +1407,13 @@ export function IncidentsModule({ role }: { role: UserRole }) {
         <form onSubmit={handleReportIncident} className="space-y-3.5 text-sm">
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-semibold text-[#0F172A] mb-1">Vendor Involved</label>
+              <label className="block font-mono text-[11px] font-semibold uppercase text-[#A1A1AA] mb-1">
+                Vendor Involved
+              </label>
               <select
                 value={reportForm.vendor_id}
                 onChange={(e) => setReportForm({ ...reportForm, vendor_id: Number(e.target.value) })}
-                className="w-full px-3 py-2 border border-[#E2E8F0] rounded-md bg-white"
+                className="w-full px-3 py-2 text-xs text-[#F5F5F5] bg-[#050505] border border-[#262626] focus:border-[#22C55E] focus:outline-none"
               >
                 {vendors.map((v) => (
                   <option key={v.id} value={v.id}>
@@ -1197,11 +1423,13 @@ export function IncidentsModule({ role }: { role: UserRole }) {
               </select>
             </div>
             <div>
-              <label className="block text-xs font-semibold text-[#0F172A] mb-1">Related Project (Optional)</label>
+              <label className="block font-mono text-[11px] font-semibold uppercase text-[#A1A1AA] mb-1">
+                Related Project (Optional)
+              </label>
               <select
                 value={reportForm.project_id}
                 onChange={(e) => setReportForm({ ...reportForm, project_id: e.target.value })}
-                className="w-full px-3 py-2 border border-[#E2E8F0] rounded-md bg-white"
+                className="w-full px-3 py-2 text-xs text-[#F5F5F5] bg-[#050505] border border-[#262626] focus:border-[#22C55E] focus:outline-none"
               >
                 <option value="">None</option>
                 {projects.map((p) => (
@@ -1214,11 +1442,13 @@ export function IncidentsModule({ role }: { role: UserRole }) {
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-semibold text-[#0F172A] mb-1">Severity</label>
+              <label className="block font-mono text-[11px] font-semibold uppercase text-[#A1A1AA] mb-1">
+                Severity
+              </label>
               <select
                 value={reportForm.severity}
                 onChange={(e) => setReportForm({ ...reportForm, severity: e.target.value })}
-                className="w-full px-3 py-2 border border-[#E2E8F0] rounded-md bg-white"
+                className="w-full px-3 py-2 text-xs text-[#F5F5F5] bg-[#050505] border border-[#262626] focus:border-[#22C55E] focus:outline-none"
               >
                 <option value="Low">Low</option>
                 <option value="Medium">Medium</option>
@@ -1227,49 +1457,67 @@ export function IncidentsModule({ role }: { role: UserRole }) {
               </select>
             </div>
             <div>
-              <label className="block text-xs font-semibold text-[#0F172A] mb-1">Incident Date</label>
+              <label className="block font-mono text-[11px] font-semibold uppercase text-[#A1A1AA] mb-1">
+                Incident Date
+              </label>
               <input
                 type="date"
                 required
                 value={reportForm.incident_date}
                 onChange={(e) => setReportForm({ ...reportForm, incident_date: e.target.value })}
-                className="w-full px-3 py-2 border border-[#E2E8F0] rounded-md"
+                className="w-full px-3 py-2 text-xs font-mono text-[#F5F5F5] bg-[#050505] border border-[#262626] focus:border-[#22C55E] focus:outline-none"
               />
             </div>
           </div>
           <div>
-            <label className="block text-xs font-semibold text-[#0F172A] mb-1">Incident Title</label>
+            <label className="block font-mono text-[11px] font-semibold uppercase text-[#A1A1AA] mb-1">
+              Incident Title
+            </label>
             <input
               type="text"
               required
               value={reportForm.title}
               onChange={(e) => setReportForm({ ...reportForm, title: e.target.value })}
-              className="w-full px-3 py-2 border border-[#E2E8F0] rounded-md"
+              className="w-full px-3 py-2 text-xs text-[#F5F5F5] bg-[#050505] border border-[#262626] focus:border-[#22C55E] focus:outline-none"
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-[#0F172A] mb-1">Description</label>
+            <label className="block font-mono text-[11px] font-semibold uppercase text-[#A1A1AA] mb-1">
+              Description
+            </label>
             <textarea
               rows={3}
               required
               value={reportForm.description}
               onChange={(e) => setReportForm({ ...reportForm, description: e.target.value })}
-              className="w-full px-3 py-2 border border-[#E2E8F0] rounded-md"
+              className="w-full px-3 py-2 text-xs text-[#F5F5F5] bg-[#050505] border border-[#262626] focus:border-[#22C55E] focus:outline-none"
+            />
+          </div>
+          <div>
+            <label className="block font-mono text-[11px] font-semibold uppercase text-[#A1A1AA] mb-1">
+              Initial Root Cause Assessment (Optional)
+            </label>
+            <textarea
+              rows={2}
+              value={reportForm.root_cause}
+              onChange={(e) => setReportForm({ ...reportForm, root_cause: e.target.value })}
+              placeholder="Preliminary technical or operational cause..."
+              className="w-full px-3 py-2 text-xs text-[#F5F5F5] bg-[#050505] border border-[#262626] focus:border-[#22C55E] focus:outline-none"
             />
           </div>
           <div className="flex justify-end gap-3 pt-2">
             <button
               type="button"
               onClick={() => setReportModal(false)}
-              className="px-4 py-2 text-xs font-semibold text-[#64748B] bg-[#F8FAFC] border border-[#E2E8F0] rounded-md cursor-pointer"
+              className="px-4 py-2 font-mono text-xs font-semibold text-[#A1A1AA] bg-[#050505] border border-[#262626] cursor-pointer"
             >
-              Cancel
+              CANCEL
             </button>
             <button
               type="submit"
-              className="px-4 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-md cursor-pointer"
+              className="px-4 py-2 font-mono text-xs font-bold text-black bg-[#22C55E] hover:bg-[#16A34A] cursor-pointer"
             >
-              Submit Incident
+              SUBMIT INCIDENT
             </button>
           </div>
         </form>
@@ -1284,11 +1532,11 @@ export function IncidentsModule({ role }: { role: UserRole }) {
         <form onSubmit={handleUpdateIncident} className="space-y-3.5 text-sm">
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-semibold text-[#0F172A] mb-1">Status</label>
+              <label className="block font-mono text-[11px] font-semibold uppercase text-[#A1A1AA] mb-1">Status</label>
               <select
                 value={editForm.status}
                 onChange={(e) => setEditForm({ ...editForm, status: e.target.value })}
-                className="w-full px-3 py-2 border border-[#E2E8F0] rounded-md bg-white"
+                className="w-full px-3 py-2 text-xs text-[#F5F5F5] bg-[#050505] border border-[#262626] focus:border-[#22C55E] focus:outline-none"
               >
                 <option value="Open">Open</option>
                 <option value="Under Investigation">Under Investigation</option>
@@ -1296,11 +1544,13 @@ export function IncidentsModule({ role }: { role: UserRole }) {
               </select>
             </div>
             <div>
-              <label className="block text-xs font-semibold text-[#0F172A] mb-1">Severity</label>
+              <label className="block font-mono text-[11px] font-semibold uppercase text-[#A1A1AA] mb-1">
+                Severity
+              </label>
               <select
                 value={editForm.severity}
                 onChange={(e) => setEditForm({ ...editForm, severity: e.target.value })}
-                className="w-full px-3 py-2 border border-[#E2E8F0] rounded-md bg-white"
+                className="w-full px-3 py-2 text-xs text-[#F5F5F5] bg-[#050505] border border-[#262626] focus:border-[#22C55E] focus:outline-none"
               >
                 <option value="Low">Low</option>
                 <option value="Medium">Medium</option>
@@ -1310,28 +1560,54 @@ export function IncidentsModule({ role }: { role: UserRole }) {
             </div>
           </div>
           <div>
-            <label className="block text-xs font-semibold text-[#0F172A] mb-1">Resolution Details</label>
+            <label className="block font-mono text-[11px] font-semibold uppercase text-[#A1A1AA] mb-1">
+              Root Cause Analysis
+            </label>
             <textarea
-              rows={3}
+              rows={2}
+              value={editForm.root_cause}
+              onChange={(e) => setEditForm({ ...editForm, root_cause: e.target.value })}
+              placeholder="Identified technical, process, or SLA root cause..."
+              className="w-full px-3 py-2 text-xs text-[#F5F5F5] bg-[#050505] border border-[#262626] focus:border-[#22C55E] focus:outline-none"
+            />
+          </div>
+          <div>
+            <label className="block font-mono text-[11px] font-semibold uppercase text-[#A1A1AA] mb-1">
+              Resolution Details
+            </label>
+            <textarea
+              rows={2}
               value={editForm.resolution_details}
               onChange={(e) => setEditForm({ ...editForm, resolution_details: e.target.value })}
-              placeholder="Document remediation steps and root cause resolution..."
-              className="w-full px-3 py-2 border border-[#E2E8F0] rounded-md"
+              placeholder="Document remediation steps and control hardening..."
+              className="w-full px-3 py-2 text-xs text-[#F5F5F5] bg-[#050505] border border-[#262626] focus:border-[#22C55E] focus:outline-none"
+            />
+          </div>
+          <div>
+            <label className="block font-mono text-[11px] font-semibold uppercase text-[#A1A1AA] mb-1">
+              Resolution Evidence / Post-Mortem Link
+            </label>
+            <input
+              type="text"
+              value={editForm.resolution_evidence}
+              onChange={(e) => setEditForm({ ...editForm, resolution_evidence: e.target.value })}
+              placeholder="e.g., Post-mortem report RCA-2026-14, failover test log"
+              className="w-full px-3 py-2 text-xs text-[#F5F5F5] bg-[#050505] border border-[#262626] focus:border-[#22C55E] focus:outline-none"
             />
           </div>
           <div className="flex justify-end gap-3 pt-2">
             <button
               type="button"
               onClick={() => setEditingIncident(null)}
-              className="px-4 py-2 text-xs font-semibold text-[#64748B] bg-[#F8FAFC] border border-[#E2E8F0] rounded-md cursor-pointer"
+              className="px-4 py-2 font-mono text-xs font-semibold text-[#A1A1AA] bg-[#050505] border border-[#262626] cursor-pointer"
             >
-              Cancel
+              CANCEL
             </button>
             <button
               type="submit"
-              className="px-4 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-md cursor-pointer"
+              className="px-4 py-2 font-mono text-xs font-bold text-black bg-[#22C55E] hover:bg-[#16A34A] cursor-pointer"
             >
-              Save Update
+              SAVE UPDATE
             </button>
           </div>
         </form>

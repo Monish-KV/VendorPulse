@@ -15,6 +15,16 @@ export interface EmailDeliveryResult {
   message: string;
 }
 
+export interface NotificationPreferences {
+  contract_expiry: boolean;
+  compliance_expiry: boolean;
+  incidents: boolean;
+  corrective_actions: boolean;
+  projects: boolean;
+  reviews: boolean;
+  email_digest: boolean;
+}
+
 export interface UserAccount {
   id: number;
   email: string;
@@ -58,10 +68,14 @@ export interface VendorProfile {
   explanation?: string;
   factors_json?: string;
   recommendations_json?: string;
+  risk_updated_at?: string;
   completed_projects?: number;
   active_projects?: number;
   avg_rating?: number;
   review_count?: number;
+  data_completeness_percent?: number;
+  assessment_confidence?: 'High' | 'Medium' | 'Low';
+  missing_info_count?: number;
 }
 
 export interface AuthContextData {
@@ -80,6 +94,22 @@ export interface RiskFactor {
   severity: 'positive' | 'low' | 'medium' | 'high' | 'critical';
 }
 
+export interface DataQualitySummary {
+  completedProjectsCount: number;
+  totalProjectsCount: number;
+  reviewsConsideredCount: number;
+  complianceDocsCount: number;
+  validComplianceDocsCount: number;
+  verifiedComplianceDocsCount: number;
+  incidentsConsideredCount: number;
+  dataCompletenessPercent: number;
+  assessmentConfidence: 'High' | 'Medium' | 'Low';
+  missingOrOutdatedInfo: string[];
+  positiveFactors: RiskFactor[];
+  negativeFactors: RiskFactor[];
+  lastCalculatedAt: string | null;
+}
+
 export interface RiskAssessment {
   vendor_id: number;
   vendor_name: string;
@@ -91,6 +121,7 @@ export interface RiskAssessment {
   explanation: string;
   recommendations: string[];
   updated_at: string;
+  dataQuality?: DataQualitySummary;
 }
 
 export interface RiskHistoryEntry {
@@ -100,6 +131,7 @@ export interface RiskHistoryEntry {
   business_category?: string;
   risk_score: number;
   risk_category: 'Low Risk' | 'Medium Risk' | 'High Risk';
+  previous_score?: number | null;
   score_delta: number;
   trigger_event: string;
   explanation: string;
@@ -127,7 +159,7 @@ export interface RiskSimulationPayload {
   scenario: {
     additionalDelayedProjects: number;
     additionalOverdueMilestones: number;
-    overrideAvgRating: number | null;
+    hypotheticalAvgRating: number | null;
     additionalExpiredDocs: number;
     additionalExpiringDocs: number;
     additionalCriticalIncidents: number;
@@ -276,6 +308,8 @@ export interface ProjectMilestone {
   due_date: string;
   is_completed: number;
   completed_at: string | null;
+  completion_evidence?: string;
+  delay_reason?: string;
 }
 
 export interface ProjectHistoryItem {
@@ -301,6 +335,7 @@ export interface ProjectRecord {
   deadline: string;
   status: 'Not Started' | 'In Progress' | 'Completed' | 'Delayed';
   progress_percent: number;
+  delay_reason?: string;
   has_my_review: number;
   milestones: ProjectMilestone[];
   history: ProjectHistoryItem[];
@@ -327,6 +362,8 @@ export interface ContractRecord {
   is_expiring_within_7_days: boolean;
   status: 'Active' | 'Expiring Soon' | 'Expired' | 'Completed';
   payment_status: 'Pending' | 'Partially Paid' | 'Fully Paid' | 'Overdue';
+  upcoming_obligations?: string;
+  renewal_count?: number;
   is_demo: number;
 }
 
@@ -377,6 +414,10 @@ export interface ComplianceDocument {
   upload_date: string;
   expiry_date: string;
   status: 'Valid' | 'Expiring Soon' | 'Expired';
+  review_status?: 'Pending Review' | 'Verified' | 'Rejected';
+  reviewed_by_company_id?: number | null;
+  review_notes?: string;
+  reviewed_at?: string | null;
   notes: string;
   is_demo: number;
 }
@@ -395,6 +436,8 @@ export interface IncidentRecord {
   severity: 'Low' | 'Medium' | 'High' | 'Critical';
   status: 'Open' | 'Under Investigation' | 'Resolved';
   resolution_details: string;
+  root_cause?: string;
+  resolution_evidence?: string;
   is_demo: number;
   created_at: string;
 }
@@ -405,6 +448,7 @@ export interface NotificationRecord {
   title: string;
   message: string;
   event_type: string;
+  category?: string;
   link_tab: string;
   is_read: number;
   email_status: 'sent' | 'not_configured' | 'failed' | 'in_app_only';
@@ -412,9 +456,92 @@ export interface NotificationRecord {
   created_at: string;
 }
 
+export interface VendorIntelligencePayload {
+  vendor: VendorProfile & {
+    factors: RiskFactor[];
+    recommendations: string[];
+  };
+  dataQuality: DataQualitySummary;
+  riskHistory: RiskHistoryEntry[];
+  compliance: ComplianceDocument[];
+  projects: ProjectRecord[];
+  incidents: IncidentRecord[];
+  contracts: ContractRecord[];
+  payments: PaymentRecord[];
+  reviews: ReviewRecord[];
+  correctiveActions: CorrectiveAction[];
+}
+
+export interface VendorComparisonItem {
+  vendorId: number;
+  vendorName: string;
+  businessCategory: string;
+  location: string;
+  yearsExperience: number;
+  riskScore: number;
+  riskCategory: 'Low Risk' | 'Medium Risk' | 'High Risk';
+  riskExplanation: string;
+  factors: RiskFactor[];
+  lastCalculatedAt: string | null;
+  riskTrend: {
+    initialScore: number;
+    currentScore: number;
+    netChange: number;
+    trajectory: 'Improving' | 'Deteriorating' | 'Stable';
+    points: Array<{ recorded_at: string; risk_score: number }>;
+  };
+  dataQuality: DataQualitySummary;
+  complianceMetrics: {
+    total: number;
+    valid: number;
+    verified: number;
+    expiringSoon: number;
+    expired: number;
+    statusLabel: string;
+  };
+  projectMetrics: {
+    total: number;
+    completed: number;
+    delayed: number;
+    completionRatePercent: number | null;
+    overdueMilestones: number;
+  };
+  reviewMetrics: {
+    avgRating: number;
+    reviewCount: number;
+  };
+  incidentMetrics: {
+    total: number;
+    open: number;
+    criticalOrHighOpen: number;
+  };
+  correctiveActionMetrics: {
+    total: number;
+    active: number;
+    overdue: number;
+    completed: number;
+  };
+  contractMetrics: {
+    totalContracts: number;
+    activeContracts: number;
+    expiringContracts: number;
+    totalContractValue: number;
+    totalPaid: number;
+  };
+}
+
+export interface VendorComparisonResponse {
+  companyId: number;
+  comparedAt: string;
+  vendors: VendorComparisonItem[];
+  note: string;
+}
+
 export type WorkspaceTab =
   | 'overview'
   | 'vendors'
+  | 'intelligence'
+  | 'compare'
   | 'opportunities'
   | 'projects'
   | 'contracts'

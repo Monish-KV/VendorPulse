@@ -372,6 +372,49 @@ export function initDatabase(): void {
       FOREIGN KEY (action_id) REFERENCES corrective_actions(id) ON DELETE CASCADE
     );
   `);
+
+  addColumnIfMissing('compliance_documents', 'review_status', "TEXT NOT NULL DEFAULT 'Pending Review'");
+  addColumnIfMissing('compliance_documents', 'reviewed_by_company_id', 'INTEGER');
+  addColumnIfMissing('compliance_documents', 'review_notes', "TEXT DEFAULT ''");
+  addColumnIfMissing('compliance_documents', 'reviewed_at', 'TEXT');
+
+  addColumnIfMissing('project_milestones', 'completion_evidence', "TEXT DEFAULT ''");
+  addColumnIfMissing('project_milestones', 'delay_reason', "TEXT DEFAULT ''");
+  addColumnIfMissing('projects', 'delay_reason', "TEXT DEFAULT ''");
+
+  addColumnIfMissing('incidents', 'root_cause', "TEXT DEFAULT ''");
+  addColumnIfMissing('incidents', 'resolution_evidence', "TEXT DEFAULT ''");
+
+  addColumnIfMissing('contracts', 'upcoming_obligations', "TEXT DEFAULT ''");
+  addColumnIfMissing('contracts', 'renewed_from_contract_id', 'INTEGER');
+  addColumnIfMissing('contracts', 'renewal_count', 'INTEGER NOT NULL DEFAULT 0');
+
+  addColumnIfMissing(
+    'users',
+    'notification_preferences_json',
+    `TEXT NOT NULL DEFAULT '{"contract_expiry":true,"compliance_expiry":true,"incidents":true,"corrective_actions":true,"projects":true,"reviews":true,"email_digest":true}'`
+  );
+  addColumnIfMissing('notifications', 'category', "TEXT NOT NULL DEFAULT 'system'");
+
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_audit_logs_org_created ON audit_logs(organization_company_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_audit_logs_actor_created ON audit_logs(actor_user_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_risk_history_vendor_recorded ON vendor_risk_history(vendor_id, recorded_at);
+    CREATE INDEX IF NOT EXISTS idx_corrective_company_status ON corrective_actions(company_id, status);
+    CREATE INDEX IF NOT EXISTS idx_corrective_vendor_status ON corrective_actions(vendor_id, status);
+    CREATE INDEX IF NOT EXISTS idx_projects_company_vendor ON projects(company_id, vendor_id);
+    CREATE INDEX IF NOT EXISTS idx_contracts_company_vendor ON contracts(company_id, vendor_id);
+    CREATE INDEX IF NOT EXISTS idx_compliance_vendor_expiry ON compliance_documents(vendor_id, expiry_date);
+    CREATE INDEX IF NOT EXISTS idx_notifications_user_read ON notifications(user_id, is_read);
+  `);
+}
+
+function addColumnIfMissing(tableName: string, columnName: string, columnDef: string): void {
+  const columns = db.prepare(`PRAGMA table_info(${tableName})`).all() as Array<{ name: string }>;
+  if (!columns.some((col) => col.name === columnName)) {
+    db.exec(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${columnDef}`);
+  }
 }
 
 export default db;
+

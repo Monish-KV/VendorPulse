@@ -45,12 +45,7 @@ function sanitizeMetadata(obj: Record<string, unknown> | undefined): Record<stri
 }
 
 export function extractRequestNetworkMeta(req: Request): { ipAddress: string; userAgent: string } {
-  const fwd = req.headers['x-forwarded-for'];
-  const rawIp =
-    (typeof fwd === 'string' ? fwd.split(',')[0].trim() : Array.isArray(fwd) ? fwd[0] : '') ||
-    req.ip ||
-    req.socket?.remoteAddress ||
-    'unknown';
+  const rawIp = req.ip || req.socket?.remoteAddress || 'unknown';
   const ipAddress = rawIp.replace(/^::ffff:/, '').slice(0, 64);
   const userAgent = String(req.headers['user-agent'] || '').slice(0, 200);
   return { ipAddress, userAgent };

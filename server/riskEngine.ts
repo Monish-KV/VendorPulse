@@ -7,6 +7,25 @@ export interface RiskFactor {
   severity: 'positive' | 'low' | 'medium' | 'high' | 'critical';
 }
 
+export interface DataQualitySummary {
+  completedProjectsCount: number;
+  totalProjectsCount: number;
+  reviewsConsideredCount: number;
+  complianceDocsCount: number;
+  validComplianceDocsCount: number;
+  verifiedComplianceDocsCount: number;
+  expiredDocsCount: number;
+  expiringSoonDocsCount: number;
+  expiredOrMissingCompliance: boolean;
+  incidentsConsideredCount: number;
+  dataCompletenessPercent: number;
+  assessmentConfidence: 'High' | 'Medium' | 'Low';
+  missingOrOutdatedInfo: string[];
+  positiveFactors: RiskFactor[];
+  negativeFactors: RiskFactor[];
+  lastCalculatedAt: string | null;
+}
+
 export interface RiskAssessmentResult {
   vendorId: number;
   riskScore: number;
@@ -14,6 +33,7 @@ export interface RiskAssessmentResult {
   factors: RiskFactor[];
   explanation: string;
   recommendations: string[];
+  dataQuality?: DataQualitySummary;
 }
 
 export interface RiskEngineInputs {
@@ -32,11 +52,13 @@ export interface RiskSimulationScenario {
   additionalDelayedProjects?: number;
   additionalOverdueMilestones?: number;
   hypotheticalAvgRating?: number | null;
+  overrideAvgRating?: number | null;
   additionalExpiredDocs?: number;
+  additionalExpiringDocs?: number;
   additionalCriticalIncidents?: number;
   additionalHighIncidents?: number;
   additionalMediumIncidents?: number;
-  repeatedOperationalFailures?: boolean;
+  repeatedOperationalFailures?: boolean | number;
 }
 
 export function syncOverdueProjects(): void {
@@ -220,6 +242,149 @@ export function computeRiskAssessmentFromInputs(
   };
 }
 
+export function computeVendorDataQuality(
+  vendorId: number,
+  factors: RiskFactor[],
+  options?: { companyId?: number | null; lastCalculatedAt?: string | null }
+): DataQualitySummary {
+  const today = new Date().toISOString().slice(0, 10);
+  const soonDate = new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10);
+  const companyFilter = options?.companyId ? ' AND company_id = ?' : '';
+  const projectParams = options?.companyId ? [vendorId, options.companyId] : [vendorId];
+
+  const projectRow = db.prepare(`
+    SELECT
+      COUNT(*) AS total_projects,
+      SUM(CASE WHEN status = 'Completed' THEN 1 ELSE 0 END) AS completed_projects
+    FROM projects
+    WHERE vendor_id = ?${companyFilter}
+  `).get(...projectParams) as { total_projects: number; completed_projects: number | null };
+
+  const reviewRow = db.prepare(`
+    SELECT COUNT(*) AS count
+    FROM reviews
+    WHERE vendor_id = ? AND reviewer_role = 'company'${companyFilter}
+  `).get(...projectParams) as { count: number };
+
+  const docRows = db.prepare(`
+    SELECT expiry_date, review_status
+    FROM compliance_documents
+    WHERE vendor_id = ?
+  `).all(vendorId) as Array<{ expiry_date: string; review_status: string }>;
+
+  const incidentRow = db.prepare(`
+    SELECT COUNT(*) AS count
+    FROM incidents
+    WHERE vendor_id = ?${companyFilter}
+  `).get(...projectParams) as { count: number };
+
+  const assessmentRow = db.prepare(`
+    SELECT updated_at FROM vendor_risk_assessments WHERE vendor_id = ?
+  `).get(vendorId) as { updated_at: string } | undefined;
+
+  const totalProjectsCount = projectRow?.total_projects || 0;
+  const completedProjectsCount = projectRow?.completed_projects || 0;
+  const reviewsConsideredCount = reviewRow?.count || 0;
+  const complianceDocsCount = docRows.length;
+  const expiredDocsCount = docRows.filter((d) => d.expiry_date < today).length;
+  const expiringSoonDocsCount = docRows.filter((d) => d.expiry_date >= today && d.expiry_date <= soonDate).length;
+  const validComplianceDocsCount = docRows.filter((d) => d.expiry_date >= today).length;
+  const verifiedComplianceDocsCount = docRows.filter(
+    (d) => d.expiry_date >= today && d.review_status === 'Verified'
+  ).length;
+  const incidentsConsideredCount = incidentRow?.count || 0;
+
+  const missingOrOutdatedInfo: string[] = [];
+  let completeness = 0;
+
+  // 1. Project evidence (25 pts)
+  if (completedProjectsCount >= 2) {
+    completeness += 25;
+  } else if (completedProjectsCount === 1) {
+    completeness += 18;
+  } else if (totalProjectsCount >= 1) {
+    completeness += 10;
+    missingOrOutdatedInfo.push('Zero completed projects evaluated yet (active engagement only)');
+  } else {
+    missingOrOutdatedInfo.push('Zero completed or active projects recorded for this vendor');
+  }
+
+  // 2. Performance reviews (25 pts)
+  if (reviewsConsideredCount >= 2) {
+    completeness += 25;
+  } else if (reviewsConsideredCount === 1) {
+    completeness += 16;
+  } else {
+    missingOrOutdatedInfo.push('No verified company performance reviews recorded');
+  }
+
+  // 3. Compliance evidence & verification (30 pts)
+  if (validComplianceDocsCount >= 2) {
+    completeness += 20;
+  } else if (validComplianceDocsCount === 1) {
+    completeness += 12;
+  } else if (complianceDocsCount === 0) {
+    missingOrOutdatedInfo.push('No compliance certificates uploaded in Compliance Vault');
+  }
+
+  if (verifiedComplianceDocsCount >= 1) {
+    completeness += 10;
+  } else if (validComplianceDocsCount > 0) {
+    completeness += 4;
+    missingOrOutdatedInfo.push('Uploaded compliance evidence has not been marked Verified by a company reviewer');
+  }
+
+  if (expiredDocsCount > 0) {
+    missingOrOutdatedInfo.push(`${expiredDocsCount} compliance document(s) expired and require renewal`);
+  }
+  if (expiringSoonDocsCount > 0) {
+    missingOrOutdatedInfo.push(`${expiringSoonDocsCount} compliance document(s) expiring within 14 days`);
+  }
+
+  // 4. Incident & operational history tracking (20 pts)
+  if (incidentsConsideredCount > 0 || completedProjectsCount > 0) {
+    completeness += 20;
+  } else if (totalProjectsCount > 0 || complianceDocsCount > 0) {
+    completeness += 10;
+    missingOrOutdatedInfo.push('Limited incident and completed delivery history available');
+  } else {
+    completeness += 5;
+    missingOrOutdatedInfo.push('No operational delivery or incident tracking history recorded');
+  }
+
+  const dataCompletenessPercent = Math.max(0, Math.min(100, Math.round(completeness)));
+  let assessmentConfidence: 'High' | 'Medium' | 'Low' = 'Low';
+  if (
+    dataCompletenessPercent >= 75 &&
+    completedProjectsCount >= 1 &&
+    validComplianceDocsCount >= 1 &&
+    reviewsConsideredCount >= 1
+  ) {
+    assessmentConfidence = 'High';
+  } else if (dataCompletenessPercent >= 45) {
+    assessmentConfidence = 'Medium';
+  }
+
+  return {
+    completedProjectsCount,
+    totalProjectsCount,
+    reviewsConsideredCount,
+    complianceDocsCount,
+    validComplianceDocsCount,
+    verifiedComplianceDocsCount,
+    expiredDocsCount,
+    expiringSoonDocsCount,
+    expiredOrMissingCompliance: complianceDocsCount === 0 || expiredDocsCount > 0,
+    incidentsConsideredCount,
+    dataCompletenessPercent,
+    assessmentConfidence,
+    missingOrOutdatedInfo,
+    positiveFactors: factors.filter((f) => f.impact <= 0),
+    negativeFactors: factors.filter((f) => f.impact > 0),
+    lastCalculatedAt: options?.lastCalculatedAt ?? assessmentRow?.updated_at ?? null,
+  };
+}
+
 function gatherVendorInputs(vendorId: number): RiskEngineInputs {
   syncOverdueProjects();
   const today = new Date().toISOString().slice(0, 10);
@@ -277,7 +442,7 @@ function gatherVendorInputs(vendorId: number): RiskEngineInputs {
 export function recalculateVendorRisk(
   vendorId: number,
   options?: { triggerEvent?: string; forceRecordHistory?: boolean }
-): RiskAssessmentResult & { changed: boolean; previousScore: number | null } {
+): RiskAssessmentResult & { changed: boolean; previousScore: number | null; dataQuality: DataQualitySummary } {
   const existing = db.prepare(`
     SELECT risk_score, risk_category, factors_json
     FROM vendor_risk_assessments
@@ -336,10 +501,13 @@ export function recalculateVendorRisk(
     );
   }
 
+  const dataQuality = computeVendorDataQuality(vendorId, result.factors);
+
   return {
     ...result,
     changed,
     previousScore,
+    dataQuality,
   };
 }
 
@@ -368,21 +536,28 @@ export function simulateVendorRisk(
     simOpenIncidents.push({ severity: 'Medium' });
   }
 
+  const rawRating =
+    scenario.hypotheticalAvgRating !== undefined ? scenario.hypotheticalAvgRating : scenario.overrideAvgRating;
   const useHypoRating =
-    scenario.hypotheticalAvgRating !== undefined &&
-    scenario.hypotheticalAvgRating !== null &&
-    Number.isFinite(Number(scenario.hypotheticalAvgRating));
+    rawRating !== undefined &&
+    rawRating !== null &&
+    Number.isFinite(Number(rawRating));
+
+  const repeatedFailuresFlag =
+    typeof scenario.repeatedOperationalFailures === 'number'
+      ? scenario.repeatedOperationalFailures > 0
+      : Boolean(scenario.repeatedOperationalFailures);
 
   const simInputs: RiskEngineInputs = {
     delayedProjects: baseInputs.delayedProjects + Math.max(0, Number(scenario.additionalDelayedProjects || 0)),
     overdueMilestones: baseInputs.overdueMilestones + Math.max(0, Number(scenario.additionalOverdueMilestones || 0)),
     reviewCount: useHypoRating ? Math.max(1, baseInputs.reviewCount) : baseInputs.reviewCount,
-    avgRating: useHypoRating ? Math.max(1, Math.min(5, Number(scenario.hypotheticalAvgRating))) : baseInputs.avgRating,
+    avgRating: useHypoRating ? Math.max(1, Math.min(5, Number(rawRating))) : baseInputs.avgRating,
     expiredDocs: baseInputs.expiredDocs + Math.max(0, Number(scenario.additionalExpiredDocs || 0)),
-    expiringSoonDocs: baseInputs.expiringSoonDocs,
+    expiringSoonDocs: baseInputs.expiringSoonDocs + Math.max(0, Number(scenario.additionalExpiringDocs || 0)),
     openIncidents: simOpenIncidents,
     resolvedIncidents: baseInputs.resolvedIncidents,
-    repeatedDelayOverride: Boolean(scenario.repeatedOperationalFailures),
+    repeatedDelayOverride: repeatedFailuresFlag,
   };
 
   const simulated = computeRiskAssessmentFromInputs(vendorId, simInputs);

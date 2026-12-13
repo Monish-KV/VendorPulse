@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { MessageSquarePlus } from 'lucide-react';
 import { apiRequest } from '../../api.ts';
 import type { ReviewRecord, UserRole } from '../../types.ts';
-import { EmptyState, Modal, StarRatingDisplay, StarRatingInput } from '../ui/Primitives.tsx';
+import { EmptyState, Modal, StarRatingDisplay, StarRatingInput, TerminalSectionHeader } from '../ui/Primitives.tsx';
 
 interface EligibleProject {
   id: number;
@@ -69,49 +69,43 @@ export default function ReviewsModule({ role }: { role: UserRole }) {
   const vendorReviews = reviews.filter((r) => r.reviewer_role === 'company');
   const companyReviews = reviews.filter((r) => r.reviewer_role === 'vendor');
   const avgVendor =
-    vendorReviews.length > 0
-      ? vendorReviews.reduce((a, r) => a + r.rating, 0) / vendorReviews.length
-      : 0;
+    vendorReviews.length > 0 ? vendorReviews.reduce((a, r) => a + r.rating, 0) / vendorReviews.length : 0;
   const avgCompany =
-    companyReviews.length > 0
-      ? companyReviews.reduce((a, r) => a + r.rating, 0) / companyReviews.length
-      : 0;
+    companyReviews.length > 0 ? companyReviews.reduce((a, r) => a + r.rating, 0) / companyReviews.length : 0;
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-bold text-slate-900">Two-Way Performance Reviews</h2>
-          <p className="text-sm text-slate-500">
-            Mutual accountability: companies rate vendors and vendors rate companies once projects complete.
-          </p>
-        </div>
-
-        <button
-          type="button"
-          disabled={eligible.length === 0}
-          onClick={() => setModalOpen(true)}
-          className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 rounded-lg whitespace-nowrap cursor-pointer"
-        >
-          <MessageSquarePlus className="w-4 h-4" />
-          <span>
-            {eligible.length > 0
-              ? `Write Review (${eligible.length} eligible)`
-              : 'No Completed Projects Pending Review'}
-          </span>
-        </button>
-      </div>
+      <TerminalSectionHeader
+        prefix={role === 'company' ? '> COMPANY // PERFORMANCE' : '> VENDOR // PERFORMANCE'}
+        title="[07] TWO_WAY_REVIEWS"
+        subtitle="Mutual post-delivery accountability: companies rate vendors and vendors rate companies once projects reach Completed state."
+        actions={
+          <button
+            type="button"
+            disabled={eligible.length === 0}
+            onClick={() => setModalOpen(true)}
+            className="inline-flex items-center gap-2 px-4 py-2 font-mono text-xs font-bold text-black bg-[#22C55E] hover:bg-[#16A34A] disabled:opacity-40 whitespace-nowrap cursor-pointer"
+          >
+            <MessageSquarePlus className="w-3.5 h-3.5" />
+            <span>
+              {eligible.length > 0 ? `WRITE REVIEW (${eligible.length} ELIGIBLE)` : 'NO COMPLETED PROJECTS PENDING'}
+            </span>
+          </button>
+        }
+      />
 
       {/* Analytics Split */}
-      <div className="grid md:grid-cols-2 gap-6">
-        <div className="bg-white border border-slate-200 rounded-xl p-6">
-          <p className="text-xs font-semibold text-[#1D4ED8]">Vendor Performance Ratings (From Companies)</p>
+      <div className="grid md:grid-cols-2 gap-4">
+        <div className="bg-[#0D0D0D] border border-[#262626] p-5">
+          <p className="font-mono text-[11px] font-bold uppercase text-[#22C55E]">
+            Vendor Performance Ratings (From Companies)
+          </p>
           <div className="mt-2 flex items-center gap-3">
-            <span className="text-3xl font-bold font-mono text-slate-900 tabular-nums">
+            <span className="text-3xl font-bold font-mono text-[#F5F5F5] tabular-nums">
               {avgVendor > 0 ? avgVendor.toFixed(1) : '—'}
             </span>
             <StarRatingDisplay rating={avgVendor} size={18} />
-            <span className="text-xs text-slate-500 tabular-nums">({vendorReviews.length} reviews)</span>
+            <span className="font-mono text-xs text-[#A1A1AA] tabular-nums">({vendorReviews.length} reviews)</span>
           </div>
           <div className="mt-4 space-y-1.5">
             {[5, 4, 3, 2, 1].map((star) => {
@@ -119,25 +113,27 @@ export default function ReviewsModule({ role }: { role: UserRole }) {
               const pct = vendorReviews.length > 0 ? (count / vendorReviews.length) * 100 : 0;
               return (
                 <div key={star} className="flex items-center gap-2 text-xs">
-                  <span className="w-8 font-mono text-slate-600 tabular-nums">{star}★</span>
-                  <div className="flex-1 h-2 bg-slate-100 rounded-full overflow-hidden">
-                    <div className="h-full bg-amber-400" style={{ width: `${pct}%` }} />
+                  <span className="w-8 font-mono text-[#A1A1AA] tabular-nums">{star}★</span>
+                  <div className="flex-1 h-2 bg-[#171717] border border-[#262626] overflow-hidden">
+                    <div className="h-full bg-[#F59E0B]" style={{ width: `${pct}%` }} />
                   </div>
-                  <span className="w-6 text-right font-mono text-slate-500 tabular-nums">{count}</span>
+                  <span className="w-6 text-right font-mono text-[#A1A1AA] tabular-nums">{count}</span>
                 </div>
               );
             })}
           </div>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-6">
-          <p className="text-xs font-semibold text-[#1D4ED8]">Company Collaboration Ratings (From Vendors)</p>
+        <div className="bg-[#0D0D0D] border border-[#262626] p-5">
+          <p className="font-mono text-[11px] font-bold uppercase text-[#22C55E]">
+            Company Collaboration Ratings (From Vendors)
+          </p>
           <div className="mt-2 flex items-center gap-3">
-            <span className="text-3xl font-bold font-mono text-slate-900 tabular-nums">
+            <span className="text-3xl font-bold font-mono text-[#F5F5F5] tabular-nums">
               {avgCompany > 0 ? avgCompany.toFixed(1) : '—'}
             </span>
             <StarRatingDisplay rating={avgCompany} size={18} />
-            <span className="text-xs text-slate-500 tabular-nums">({companyReviews.length} reviews)</span>
+            <span className="font-mono text-xs text-[#A1A1AA] tabular-nums">({companyReviews.length} reviews)</span>
           </div>
           <div className="mt-4 space-y-1.5">
             {[5, 4, 3, 2, 1].map((star) => {
@@ -145,11 +141,11 @@ export default function ReviewsModule({ role }: { role: UserRole }) {
               const pct = companyReviews.length > 0 ? (count / companyReviews.length) * 100 : 0;
               return (
                 <div key={star} className="flex items-center gap-2 text-xs">
-                  <span className="w-8 font-mono text-slate-600 tabular-nums">{star}★</span>
-                  <div className="flex-1 h-2 bg-slate-100 rounded-full overflow-hidden">
-                    <div className="h-full bg-blue-500" style={{ width: `${pct}%` }} />
+                  <span className="w-8 font-mono text-[#A1A1AA] tabular-nums">{star}★</span>
+                  <div className="flex-1 h-2 bg-[#171717] border border-[#262626] overflow-hidden">
+                    <div className="h-full bg-[#22C55E]" style={{ width: `${pct}%` }} />
                   </div>
-                  <span className="w-6 text-right font-mono text-slate-500 tabular-nums">{count}</span>
+                  <span className="w-6 text-right font-mono text-[#A1A1AA] tabular-nums">{count}</span>
                 </div>
               );
             })}
@@ -157,25 +153,31 @@ export default function ReviewsModule({ role }: { role: UserRole }) {
         </div>
       </div>
 
-      {error && <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800">{error}</div>}
+      {error && (
+        <div className="p-3 bg-[#EF4444]/10 border border-[#EF4444]/50 font-mono text-xs text-[#EF4444]">
+          [ERROR] {error}
+        </div>
+      )}
       {feedbackMsg && (
-        <div className="p-3 bg-green-50 border border-green-200 rounded-md text-xs text-[#16A34A]">{feedbackMsg}</div>
+        <div className="p-3 bg-[#22C55E]/10 border border-[#22C55E]/50 font-mono text-xs text-[#22C55E]">
+          [OK] {feedbackMsg}
+        </div>
       )}
 
       {/* Filter & Sort Controls */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
+        <div className="flex items-center border border-[#262626] bg-[#0D0D0D]">
           {[
-            { id: 'all', label: 'All Reviews' },
-            { id: 'company', label: 'Company → Vendor' },
-            { id: 'vendor', label: 'Vendor → Company' },
+            { id: 'all', label: 'ALL REVIEWS' },
+            { id: 'company', label: 'COMPANY -> VENDOR' },
+            { id: 'vendor', label: 'VENDOR -> COMPANY' },
           ].map((tab) => (
             <button
               key={tab.id}
               type="button"
               onClick={() => setRoleFilter(tab.id)}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
-                roleFilter === tab.id ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+              className={`px-3 py-1.5 font-mono text-[11px] font-bold border-r last:border-r-0 border-[#262626] cursor-pointer ${
+                roleFilter === tab.id ? 'bg-[#22C55E] text-black' : 'text-[#A1A1AA] hover:text-[#F5F5F5]'
               }`}
             >
               {tab.label}
@@ -186,16 +188,16 @@ export default function ReviewsModule({ role }: { role: UserRole }) {
         <select
           value={sort}
           onChange={(e) => setSort(e.target.value)}
-          className="px-3 py-1.5 text-xs font-medium border border-slate-300 rounded-lg bg-white"
+          className="px-3 py-1.5 font-mono text-xs text-[#F5F5F5] border border-[#262626] bg-[#050505] focus:border-[#22C55E] focus:outline-none"
         >
-          <option value="date_desc">Newest First</option>
-          <option value="rating_desc">Highest Rating</option>
-          <option value="rating_asc">Lowest Rating</option>
+          <option value="date_desc">SORT: NEWEST FIRST</option>
+          <option value="rating_desc">SORT: HIGHEST RATING</option>
+          <option value="rating_asc">SORT: LOWEST RATING</option>
         </select>
       </div>
 
       {loading ? (
-        <div className="h-44 bg-white border border-slate-200 rounded-xl animate-pulse" />
+        <div className="h-44 bg-[#0D0D0D] border border-[#262626] animate-pulse" />
       ) : reviews.length === 0 ? (
         <EmptyState
           title="No reviews recorded yet"
@@ -204,24 +206,24 @@ export default function ReviewsModule({ role }: { role: UserRole }) {
       ) : (
         <div className="space-y-3">
           {reviews.map((r) => (
-            <div key={r.id} className="bg-white border border-slate-200 rounded-xl p-5">
+            <div key={r.id} className="bg-[#0D0D0D] border border-[#262626] p-5">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div>
-                  <p className="text-sm font-bold text-slate-900">
+                  <p className="font-mono text-sm font-bold text-[#F5F5F5]">
                     {r.reviewer_role === 'company'
-                      ? `${r.company_name} reviewed ${r.vendor_name}`
-                      : `${r.vendor_name} reviewed ${r.company_name}`}
+                      ? `${r.company_name} -> ${r.vendor_name}`
+                      : `${r.vendor_name} -> ${r.company_name}`}
                   </p>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Project: {r.project_title} · Reviewer: {r.reviewer_name} · {r.created_at.slice(0, 10)}
+                  <p className="font-mono text-[11px] text-[#A1A1AA] mt-0.5">
+                    PROJECT: {r.project_title} · REVIEWER: {r.reviewer_name} · {r.created_at.slice(0, 10)}
                   </p>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
-                  <StarRatingDisplay rating={r.rating} size={16} />
-                  <span className="font-mono text-xs font-semibold text-slate-800 tabular-nums">{r.rating}.0</span>
+                  <StarRatingDisplay rating={r.rating} size={15} />
+                  <span className="font-mono text-xs font-bold text-[#F5F5F5] tabular-nums">{r.rating}.0</span>
                 </div>
               </div>
-              <p className="mt-3 text-sm text-slate-700 leading-relaxed">{r.feedback}</p>
+              <p className="mt-3 text-sm text-[#A1A1AA] leading-relaxed">{r.feedback}</p>
             </div>
           ))}
         </div>
@@ -235,11 +237,13 @@ export default function ReviewsModule({ role }: { role: UserRole }) {
       >
         <form onSubmit={handleSubmitReview} className="space-y-4 text-sm">
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">Completed Project</label>
+            <label className="block font-mono text-[11px] font-semibold uppercase text-[#A1A1AA] mb-1">
+              Completed Project
+            </label>
             <select
               value={projectId}
               onChange={(e) => setProjectId(Number(e.target.value))}
-              className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+              className="w-full px-3 py-2 text-xs text-[#F5F5F5] bg-[#050505] border border-[#262626] focus:border-[#22C55E] focus:outline-none"
             >
               {eligible.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -249,33 +253,37 @@ export default function ReviewsModule({ role }: { role: UserRole }) {
             </select>
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1.5">Overall Star Rating</label>
+            <label className="block font-mono text-[11px] font-semibold uppercase text-[#A1A1AA] mb-1.5">
+              Overall Star Rating
+            </label>
             <StarRatingInput value={rating} onChange={setRating} />
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">Written Feedback</label>
+            <label className="block font-mono text-[11px] font-semibold uppercase text-[#A1A1AA] mb-1">
+              Written Feedback
+            </label>
             <textarea
               rows={4}
               required
               value={feedback}
               onChange={(e) => setFeedback(e.target.value)}
               placeholder="Share concrete observations on delivery quality, communication, and timeliness..."
-              className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+              className="w-full px-3 py-2 text-xs text-[#F5F5F5] bg-[#050505] border border-[#262626] focus:border-[#22C55E] focus:outline-none"
             />
           </div>
           <div className="flex justify-end gap-3 pt-2">
             <button
               type="button"
               onClick={() => setModalOpen(false)}
-              className="px-4 py-2 text-xs font-medium text-slate-700 bg-slate-100 rounded-lg cursor-pointer"
+              className="px-4 py-2 font-mono text-xs font-semibold text-[#A1A1AA] bg-[#050505] border border-[#262626] cursor-pointer"
             >
-              Cancel
+              CANCEL
             </button>
             <button
               type="submit"
-              className="px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg cursor-pointer"
+              className="px-4 py-2 font-mono text-xs font-bold text-black bg-[#22C55E] hover:bg-[#16A34A] cursor-pointer"
             >
-              Submit Verified Review
+              SUBMIT VERIFIED REVIEW
             </button>
           </div>
         </form>

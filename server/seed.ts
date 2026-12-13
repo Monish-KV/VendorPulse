@@ -631,10 +631,81 @@ export function seedUpgradeDemoDataIfMissing(): void {
       actionType: 'SYSTEM_BASELINE_INITIALIZED',
       entityType: 'company',
       entityId: demoCompany.id,
-      description: 'Demonstration workspace baseline initialized with immutable audit logging enabled.',
+      description: 'Demonstration workspace baseline initialized with append-only trigger-protected audit logging enabled.',
       ipAddress: '127.0.0.1',
       metadata: { is_demo: true },
     });
   }
+
+  // Enrich demo records for upgraded columns only if blank/default
+  db.prepare(`
+    UPDATE compliance_documents
+    SET review_status = 'Verified',
+        reviewed_by_company_id = ?,
+        review_notes = 'Verified against CPA attestation & quality audit certificate.',
+        reviewed_at = datetime('now', '-10 days')
+    WHERE is_demo = 1 AND review_status = 'Pending Review' AND expiry_date > date('now', '+14 days')
+  `).run(demoCompany.id);
+
+  db.prepare(`
+    UPDATE incidents
+    SET root_cause = 'Single-SIM cellular carrier drop along rural corridor Mile 42–68 without automatic fallback.',
+        resolution_evidence = 'Dual-SIM failover firmware patch log submitted for 14/18 fleet vehicles.'
+    WHERE is_demo = 1 AND severity = 'High' AND root_cause = ''
+  `).run();
+
+  db.prepare(`
+    UPDATE incidents
+    SET root_cause = 'Manual IAM Terraform variable override during staging bucket migration.',
+        resolution_evidence = 'PR #418 Terraform policy guardrail rollback & drift check pass log.'
+    WHERE is_demo = 1 AND severity = 'Low' AND root_cause = ''
+  `).run();
+
+  db.prepare(`
+    UPDATE projects
+    SET delay_reason = 'Waiting on 18 refrigerated fleet sensor calibrations and Route 7 cellular failover testing.'
+    WHERE is_demo = 1 AND status = 'Delayed' AND delay_reason = ''
+  `).run();
+
+  db.prepare(`
+    UPDATE project_milestones
+    SET completion_evidence = 'Signed IAM boundary matrix & automated cloud config audit pass report.'
+    WHERE is_completed = 1 AND completion_evidence = ''
+      AND project_id IN (SELECT id FROM projects WHERE is_demo = 1)
+  `).run();
+
+  db.prepare(`
+    UPDATE project_milestones
+    SET delay_reason = 'Carrier telemetry hardware calibration slot rescheduled pending failover patch.'
+    WHERE is_completed = 0 AND due_date < date('now') AND delay_reason = ''
+      AND project_id IN (SELECT id FROM projects WHERE is_demo = 1)
+  `).run();
+
+  db.prepare(`
+    UPDATE contracts
+    SET upcoming_obligations = 'Final SOC2 evidence packet sign-off & remaining $25,500 milestone tranche release.'
+    WHERE is_demo = 1 AND contract_code = 'VP-CON-2026-001' AND upcoming_obligations = ''
+  `).run();
+
+  db.prepare(`
+    UPDATE contracts
+    SET upcoming_obligations = 'Renew expired DOT permit and close Route 7 failover remediation before contract extension.'
+    WHERE is_demo = 1 AND contract_code = 'VP-CON-2026-002' AND upcoming_obligations = ''
+  `).run();
+
+  db.prepare(`
+    UPDATE notifications
+    SET category = CASE
+      WHEN event_type LIKE 'contract%' THEN 'contract_expiry'
+      WHEN event_type LIKE 'compliance%' THEN 'compliance_expiry'
+      WHEN event_type LIKE 'incident%' THEN 'incidents'
+      WHEN event_type LIKE 'corrective%' THEN 'corrective_actions'
+      WHEN event_type LIKE 'review%' OR event_type = 'new_review' THEN 'reviews'
+      WHEN event_type LIKE 'project%' OR event_type LIKE 'application%' THEN 'projects'
+      ELSE 'system'
+    END
+    WHERE category = 'system'
+  `).run();
 }
+
 

@@ -1,63 +1,126 @@
 import React from 'react';
-import { AlertTriangle, CheckCircle2, Clock, ShieldAlert, Star, X } from 'lucide-react';
+import { Star, X } from 'lucide-react';
+
+function formatBracketTag(label: string): string {
+  const n = label.trim().toLowerCase();
+  if (n === 'low risk') return 'LOW_RISK';
+  if (n === 'medium risk') return 'MED_RISK';
+  if (n === 'high risk') return 'HIGH_RISK';
+  if (n === 'pending review') return 'PENDING_REVIEW';
+  if (n === 'submitted for review') return 'SUBMITTED_REVIEW';
+  if (n === 'expiring soon') return 'EXPIRING_SOON';
+  if (n === 'under investigation') return 'INVESTIGATING';
+  if (n === 'not started') return 'NOT_STARTED';
+  if (n === 'in progress') return 'IN_PROGRESS';
+  if (n === 'fully paid') return 'FULLY_PAID';
+  if (n === 'partially paid') return 'PARTIAL_PAID';
+  if (n === 'smtp not configured') return 'SMTP_OFFLINE';
+  if (n === 'not configured') return 'UNCONFIGURED';
+  if (n === 'email sent') return 'EMAIL_SENT';
+  if (n === 'email failed') return 'EMAIL_FAILED';
+  return label
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, '_')
+    .replace(/^_|_$/g, '');
+}
 
 export function StatusIndicator({ label }: { label: string }) {
   const normalized = label.toLowerCase();
-  let style = 'bg-[#F8FAFC] text-[#475569] border-[#E2E8F0]';
-  let Icon = Clock;
+  let tone = 'bg-[#0D0D0D] text-[#A1A1AA] border-[#262626]';
 
   if (
     normalized.includes('low risk') ||
+    normalized === 'verified' ||
+    normalized === 'high' && normalized.includes('confidence') ||
     normalized.includes('completed') ||
     normalized.includes('approved') ||
-    normalized.includes('valid') ||
+    normalized === 'valid' ||
     normalized.includes('fully paid') ||
     normalized.includes('resolved') ||
     normalized.includes('improving') ||
     normalized === 'active' ||
-    normalized === 'open' ||
     normalized === 'configured' ||
     normalized === 'sent' ||
     normalized === 'email sent'
   ) {
-    style = 'bg-green-50 text-[#16A34A] border-green-200';
-    Icon = CheckCircle2;
+    tone = 'bg-[#22C55E]/10 text-[#22C55E] border-[#22C55E]/50';
   } else if (
     normalized.includes('medium') ||
     normalized.includes('expiring') ||
     normalized.includes('partially') ||
     normalized.includes('investigation') ||
     normalized.includes('submitted for review') ||
-    normalized === 'pending' ||
+    normalized.includes('pending') ||
     normalized === 'in progress' ||
-    normalized === 'not_configured' ||
-    normalized === 'not configured' ||
-    normalized === 'smtp not configured'
+    normalized === 'open' ||
+    normalized.includes('not_configured') ||
+    normalized.includes('not configured')
   ) {
-    style = 'bg-amber-50 text-[#D97706] border-amber-200';
-    Icon = AlertTriangle;
+    tone = 'bg-[#F59E0B]/10 text-[#F59E0B] border-[#F59E0B]/50';
   } else if (
-    normalized.includes('high') ||
+    normalized.includes('high risk') ||
+    normalized === 'high' ||
     normalized.includes('critical') ||
     normalized.includes('delayed') ||
     normalized.includes('expired') ||
+    normalized.includes('non-compliant') ||
     normalized.includes('rejected') ||
     normalized.includes('overdue') ||
     normalized.includes('deteriorating') ||
     normalized.includes('revoked') ||
-    normalized.includes('failed')
+    normalized.includes('failed') ||
+    normalized === 'missing'
   ) {
-    style = 'bg-red-50 text-[#DC2626] border-red-200';
-    Icon = ShieldAlert;
+    tone = 'bg-[#EF4444]/10 text-[#EF4444] border-[#EF4444]/50';
   }
 
   return (
     <span
-      className={`inline-flex items-center gap-1.5 px-2 py-0.5 text-[11px] font-semibold border rounded whitespace-nowrap shrink-0 tracking-tight ${style}`}
+      className={`inline-flex items-center px-1.5 py-0.5 font-mono text-[11px] font-semibold border whitespace-nowrap shrink-0 tracking-tight ${tone}`}
     >
-      <Icon className="w-3 h-3 shrink-0" />
-      <span>{label}</span>
+      [{formatBracketTag(label)}]
     </span>
+  );
+}
+
+export function ConfidenceTag({ confidence }: { confidence?: 'High' | 'Medium' | 'Low' }) {
+  const val = confidence || 'Low';
+  const tone =
+    val === 'High'
+      ? 'bg-[#22C55E]/10 text-[#22C55E] border-[#22C55E]/50'
+      : val === 'Medium'
+      ? 'bg-[#F59E0B]/10 text-[#F59E0B] border-[#F59E0B]/50'
+      : 'bg-[#EF4444]/10 text-[#EF4444] border-[#EF4444]/50';
+  return (
+    <span className={`inline-flex items-center px-1.5 py-0.5 font-mono text-[11px] font-semibold border whitespace-nowrap ${tone}`}>
+      [CONF:{val.toUpperCase()}]
+    </span>
+  );
+}
+
+export function TerminalSectionHeader({
+  prefix,
+  title,
+  subtitle,
+  actions,
+}: {
+  prefix: string;
+  title: string;
+  subtitle?: string;
+  actions?: React.ReactNode;
+}) {
+  return (
+    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-[#262626] pb-4">
+      <div>
+        <p className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[#22C55E]">
+          {prefix}
+        </p>
+        <h2 className="mt-1 font-mono text-lg font-bold text-[#F5F5F5] tracking-tight">{title}</h2>
+        {subtitle && <p className="mt-1 text-sm text-[#A1A1AA] max-w-3xl">{subtitle}</p>}
+      </div>
+      {actions && <div className="flex flex-wrap items-center gap-2.5 shrink-0">{actions}</div>}
+    </div>
   );
 }
 
@@ -69,7 +132,7 @@ export function StarRatingDisplay({ rating, size = 14 }: { rating: number; size?
         <Star
           key={star}
           style={{ width: size, height: size }}
-          className={star <= rounded ? 'fill-amber-400 text-[#D97706]' : 'text-slate-300'}
+          className={star <= rounded ? 'fill-[#F59E0B] text-[#F59E0B]' : 'text-[#3F3F46]'}
         />
       ))}
     </span>
@@ -90,17 +153,17 @@ export function StarRatingInput({
           key={star}
           type="button"
           onClick={() => onChange(star)}
-          className="p-1 rounded hover:bg-slate-100 transition-colors focus-visible:outline-2 focus-visible:outline-[#1D4ED8]"
+          className="p-1 hover:bg-[#171717] border border-transparent hover:border-[#262626] transition-colors cursor-pointer"
           aria-label={`Rate ${star} stars`}
         >
           <Star
-            className={`w-6 h-6 transition-colors ${
-              star <= value ? 'fill-amber-400 text-[#D97706]' : 'text-slate-300 hover:text-amber-300'
+            className={`w-5 h-5 transition-colors ${
+              star <= value ? 'fill-[#F59E0B] text-[#F59E0B]' : 'text-[#52525B] hover:text-[#F59E0B]'
             }`}
           />
         </button>
       ))}
-      <span className="ml-2 text-sm font-mono font-semibold text-[#0F172A] tabular-nums">{value} / 5</span>
+      <span className="ml-2 text-xs font-mono font-semibold text-[#F5F5F5] tabular-nums">{value}.0 / 5.0</span>
     </div>
   );
 }
@@ -122,23 +185,23 @@ export function Modal({
 }) {
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/60 p-4 overflow-y-auto">
-      <div className={`w-full ${maxWidth} bg-white border border-[#E2E8F0] rounded-lg shadow-lg overflow-hidden my-8`}>
-        <div className="flex items-start justify-between gap-4 px-6 py-4 border-b border-[#E2E8F0] bg-[#F8FAFC]">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 overflow-y-auto">
+      <div className={`w-full ${maxWidth} bg-[#0D0D0D] border border-[#262626] overflow-hidden my-8`}>
+        <div className="flex items-start justify-between gap-4 px-5 py-3.5 border-b border-[#262626] bg-[#050505]">
           <div>
-            <h3 className="text-base font-semibold text-[#0F172A]">{title}</h3>
-            {subtitle && <p className="text-xs text-[#64748B] mt-0.5">{subtitle}</p>}
+            <h3 className="font-mono text-sm font-bold text-[#F5F5F5] uppercase tracking-wide">{title}</h3>
+            {subtitle && <p className="text-xs text-[#A1A1AA] mt-0.5">{subtitle}</p>}
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 text-[#64748B] hover:text-[#0F172A] hover:bg-slate-200/70 rounded transition-colors cursor-pointer"
+            className="p-1 text-[#A1A1AA] hover:text-[#F5F5F5] hover:bg-[#171717] border border-[#262626] cursor-pointer"
             aria-label="Close modal"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
-        <div className="p-6 max-h-[82vh] overflow-y-auto">{children}</div>
+        <div className="p-5 max-h-[82vh] overflow-y-auto">{children}</div>
       </div>
     </div>
   );
@@ -156,14 +219,14 @@ export function EmptyState({
   onAction?: () => void;
 }) {
   return (
-    <div className="bg-white border border-[#E2E8F0] rounded-lg p-10 text-center">
-      <h4 className="text-sm font-semibold text-[#0F172A]">{title}</h4>
-      <p className="text-xs text-[#64748B] mt-1.5 max-w-md mx-auto leading-relaxed">{description}</p>
+    <div className="bg-[#0D0D0D] border border-[#262626] p-10 text-center">
+      <p className="font-mono text-xs font-bold uppercase tracking-wider text-[#F5F5F5]">[EMPTY] {title}</p>
+      <p className="text-xs text-[#A1A1AA] mt-2 max-w-md mx-auto leading-relaxed">{description}</p>
       {actionLabel && onAction && (
         <button
           type="button"
           onClick={onAction}
-          className="mt-4 px-4 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-md transition-colors whitespace-nowrap cursor-pointer"
+          className="mt-4 px-4 py-2 font-mono text-xs font-bold text-black bg-[#22C55E] hover:bg-[#16A34A] transition-colors whitespace-nowrap cursor-pointer"
         >
           {actionLabel}
         </button>
