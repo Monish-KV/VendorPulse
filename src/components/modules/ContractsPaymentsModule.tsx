@@ -145,7 +145,7 @@ export default function ContractsPaymentsModule({
             <button
               type="button"
               onClick={() => setContractModal(true)}
-              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg whitespace-nowrap cursor-pointer"
+              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg whitespace-nowrap cursor-pointer"
             >
               <FilePlus2 className="w-4 h-4" />
               <span>Create Contract</span>
@@ -187,7 +187,7 @@ export default function ContractsPaymentsModule({
 
       {error && <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800">{error}</div>}
       {feedback && (
-        <div className="p-3 bg-teal-50 border border-teal-200 rounded-lg text-xs text-teal-900">{feedback}</div>
+        <div className="p-3 bg-green-50 border border-green-200 rounded-md text-xs text-[#16A34A]">{feedback}</div>
       )}
 
       {view === 'contracts' && (
@@ -284,7 +284,7 @@ export default function ContractsPaymentsModule({
                                     description: '',
                                   });
                                 }}
-                                className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-md cursor-pointer whitespace-nowrap"
+                                className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-md cursor-pointer whitespace-nowrap"
                               >
                                 <DollarSign className="w-3.5 h-3.5" />
                                 <span>Record Payment</span>
@@ -316,7 +316,7 @@ export default function ContractsPaymentsModule({
               placeholder="Search payments by contract code, vendor, method, or reference..."
               className="w-full text-sm focus:outline-none"
             />
-            <button type="button" onClick={loadAll} className="text-xs font-medium text-teal-700 hover:underline cursor-pointer">
+            <button type="button" onClick={loadAll} className="text-xs font-medium text-[#1D4ED8] hover:underline cursor-pointer">
               Search
             </button>
           </div>
@@ -460,7 +460,7 @@ export default function ContractsPaymentsModule({
               </button>
               <button
                 type="submit"
-                className="px-4 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg cursor-pointer"
+                className="px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg cursor-pointer"
               >
                 Create Contract
               </button>
@@ -550,7 +550,7 @@ export default function ContractsPaymentsModule({
             </button>
             <button
               type="submit"
-              className="px-4 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg cursor-pointer"
+              className="px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg cursor-pointer"
             >
               Confirm Payment
             </button>

@@ -259,6 +259,118 @@ export function initDatabase(): void {
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     );
+
+    -- ==================== ADDITIVE UPGRADE MIGRATIONS ====================
+
+    -- Persistent Rate Limiting for Login, Registration, OTP Verification, Password Reset
+    CREATE TABLE IF NOT EXISTS auth_rate_limits (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      scope TEXT NOT NULL,
+      identifier_key TEXT NOT NULL,
+      failed_count INTEGER NOT NULL DEFAULT 0,
+      window_start TEXT NOT NULL,
+      locked_until TEXT,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE (scope, identifier_key)
+    );
+
+    -- Server-Side Session Tracking & Revocation
+    CREATE TABLE IF NOT EXISTS auth_sessions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      session_id_hash TEXT NOT NULL UNIQUE,
+      user_id INTEGER NOT NULL,
+      user_agent TEXT DEFAULT '',
+      ip_address TEXT DEFAULT '',
+      expires_at TEXT NOT NULL,
+      revoked INTEGER NOT NULL DEFAULT 0,
+      revoked_reason TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      last_seen_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    -- Immutable Append-Only Security & Audit Logs
+    CREATE TABLE IF NOT EXISTS audit_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      actor_user_id INTEGER,
+      actor_email TEXT DEFAULT '',
+      actor_role TEXT NOT NULL DEFAULT 'anonymous',
+      organization_company_id INTEGER,
+      action_type TEXT NOT NULL,
+      entity_type TEXT NOT NULL,
+      entity_id TEXT DEFAULT '',
+      description TEXT NOT NULL,
+      ip_address TEXT DEFAULT '',
+      user_agent TEXT DEFAULT '',
+      session_ref TEXT DEFAULT '',
+      metadata_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TRIGGER IF NOT EXISTS prevent_audit_logs_update
+    BEFORE UPDATE ON audit_logs
+    BEGIN
+      SELECT RAISE(ABORT, 'audit_logs is immutable: UPDATE is prohibited');
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS prevent_audit_logs_delete
+    BEFORE DELETE ON audit_logs
+    BEGIN
+      SELECT RAISE(ABORT, 'audit_logs is immutable: DELETE is prohibited');
+    END;
+
+    -- Historical Vendor Risk Intelligence Timeline
+    CREATE TABLE IF NOT EXISTS vendor_risk_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      vendor_id INTEGER NOT NULL,
+      risk_score INTEGER NOT NULL CHECK (risk_score >= 0 AND risk_score <= 100),
+      risk_category TEXT NOT NULL CHECK (risk_category IN ('Low Risk', 'Medium Risk', 'High Risk')),
+      previous_score INTEGER,
+      score_delta INTEGER NOT NULL DEFAULT 0,
+      trigger_event TEXT NOT NULL,
+      factors_json TEXT NOT NULL DEFAULT '[]',
+      explanation TEXT NOT NULL DEFAULT '',
+      is_demo INTEGER NOT NULL DEFAULT 0,
+      recorded_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (vendor_id) REFERENCES vendors(id) ON DELETE CASCADE
+    );
+
+    -- Vendor Corrective Action Management
+    CREATE TABLE IF NOT EXISTS corrective_actions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      company_id INTEGER NOT NULL,
+      vendor_id INTEGER NOT NULL,
+      title TEXT NOT NULL,
+      description TEXT NOT NULL,
+      related_risk_factor TEXT NOT NULL,
+      assigned_party TEXT NOT NULL,
+      due_date TEXT NOT NULL,
+      priority TEXT NOT NULL DEFAULT 'Medium' CHECK (priority IN ('Low', 'Medium', 'High', 'Critical')),
+      status TEXT NOT NULL DEFAULT 'Pending' CHECK (status IN ('Pending', 'In Progress', 'Submitted for Review', 'Completed', 'Overdue')),
+      vendor_notes TEXT DEFAULT '',
+      company_review_notes TEXT DEFAULT '',
+      evidence_file_path TEXT DEFAULT '',
+      evidence_original_filename TEXT DEFAULT '',
+      is_demo INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      completed_at TEXT,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE,
+      FOREIGN KEY (vendor_id) REFERENCES vendors(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS corrective_action_updates (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      action_id INTEGER NOT NULL,
+      actor_user_id INTEGER,
+      actor_name TEXT NOT NULL,
+      actor_role TEXT NOT NULL,
+      status_after TEXT NOT NULL,
+      note TEXT NOT NULL,
+      evidence_filename TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (action_id) REFERENCES corrective_actions(id) ON DELETE CASCADE
+    );
   `);
 }
 

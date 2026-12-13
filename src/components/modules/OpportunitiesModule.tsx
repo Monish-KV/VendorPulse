@@ -202,7 +202,7 @@ export default function OpportunitiesModule({
             <button
               type="button"
               onClick={openNewOppModal}
-              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Plus className="w-4 h-4" />
               <span>Publish Opportunity</span>
@@ -213,7 +213,7 @@ export default function OpportunitiesModule({
 
       {error && <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800">{error}</div>}
       {feedback && (
-        <div className="p-3 bg-teal-50 border border-teal-200 rounded-lg text-xs text-teal-900">{feedback}</div>
+        <div className="p-3 bg-green-50 border border-green-200 rounded-md text-xs text-[#16A34A]">{feedback}</div>
       )}
 
       {activeSubTab === 'opportunities' && (
@@ -229,7 +229,7 @@ export default function OpportunitiesModule({
                 placeholder="Search opportunities by title, company, or scope..."
                 className="w-full text-sm focus:outline-none"
               />
-              <button type="button" onClick={loadAll} className="text-xs font-medium text-teal-700 hover:underline cursor-pointer">
+              <button type="button" onClick={loadAll} className="text-xs font-medium text-[#1D4ED8] hover:underline cursor-pointer">
                 Search
               </button>
             </div>
@@ -322,7 +322,7 @@ export default function OpportunitiesModule({
                             estimated_days: 30,
                           });
                         }}
-                        className="px-3.5 py-1.5 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-lg cursor-pointer"
+                        className="px-3.5 py-1.5 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 rounded-lg cursor-pointer"
                       >
                         Apply Now
                       </button>
@@ -367,7 +367,7 @@ export default function OpportunitiesModule({
                       <button
                         type="button"
                         onClick={() => handleDecision(app.id, 'Approved')}
-                        className="px-3.5 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-600 rounded-lg cursor-pointer"
+                        className="px-3.5 py-2 text-xs font-medium text-white bg-[#16A34A] hover:bg-green-700 rounded-lg cursor-pointer"
                       >
                         Approve &amp; Create Project
                       </button>
@@ -485,7 +485,7 @@ export default function OpportunitiesModule({
             </button>
             <button
               type="submit"
-              className="px-4 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg cursor-pointer"
+              className="px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg cursor-pointer"
             >
               {editingOpp ? 'Update Opportunity' : 'Publish Opportunity'}
             </button>
@@ -546,7 +546,7 @@ export default function OpportunitiesModule({
             </button>
             <button
               type="submit"
-              className="px-4 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg cursor-pointer"
+              className="px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg cursor-pointer"
             >
               Submit Proposal
             </button>

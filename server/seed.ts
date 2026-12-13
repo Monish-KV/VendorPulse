@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { recordAuditLog } from './audit.ts';
 import db from './db.ts';
 import { recalculateAllVendorRisks } from './riskEngine.ts';
 
@@ -470,4 +471,170 @@ export function seedDemoDataIfEmpty(): void {
     INSERT INTO notifications (user_id, title, message, event_type, link_tab, is_read, email_status, is_demo)
     VALUES (?, ?, ?, 'payment_recorded', 'payments', 1, 'in_app_only', 1)
   `).run(v1UserId, 'Payment Recorded ($20,000)', 'Apex Meridian Corp recorded ACH-884102 against VP-CON-2026-001.');
+
+  seedUpgradeDemoDataIfMissing();
 }
+
+export function seedUpgradeDemoDataIfMissing(): void {
+  const demoCompany = db.prepare(`SELECT c.id, c.user_id, u.email FROM companies c JOIN users u ON u.id = c.user_id WHERE c.is_demo = 1 LIMIT 1`).get() as
+    | { id: number; user_id: number; email: string }
+    | undefined;
+  if (!demoCompany) return;
+
+  const demoVendors = db.prepare(`SELECT id, vendor_name, contact_email FROM vendors WHERE is_demo = 1 ORDER BY id ASC`).all() as Array<{
+    id: number;
+    vendor_name: string;
+    contact_email: string;
+  }>;
+  if (demoVendors.length === 0) return;
+
+  const existingHistoryCount = (db.prepare(`SELECT COUNT(*) AS c FROM vendor_risk_history`).get() as { c: number }).c;
+  if (existingHistoryCount === 0) {
+    const v1 = demoVendors[0];
+    const v2 = demoVendors[1];
+    const v3 = demoVendors[2];
+
+    if (v1) {
+      db.prepare(`
+        INSERT INTO vendor_risk_history (vendor_id, risk_score, risk_category, previous_score, score_delta, trigger_event, factors_json, explanation, is_demo, recorded_at)
+        VALUES (?, 0, 'Low Risk', NULL, 0, 'Initial Onboarding Baseline', '[]', 'Vendor onboarded with clean operational standing and active SOC2 Type II report.', 1, datetime('now', '-45 days'))
+      `).run(v1.id);
+      db.prepare(`
+        INSERT INTO vendor_risk_history (vendor_id, risk_score, risk_category, previous_score, score_delta, trigger_event, factors_json, explanation, is_demo, recorded_at)
+        VALUES (?, 0, 'Low Risk', 0, 0, 'Completed Annual Penetration Audit (5/5 Rating)', '[]', 'Positive 5.0 company performance review reinforced Low Risk standing.', 1, datetime('now', '-18 days'))
+      `).run(v1.id);
+      const current1 = db.prepare(`SELECT risk_score, risk_category, factors_json, explanation FROM vendor_risk_assessments WHERE vendor_id = ?`).get(v1.id) as
+        | { risk_score: number; risk_category: string; factors_json: string; explanation: string }
+        | undefined;
+      if (current1) {
+        db.prepare(`
+          INSERT INTO vendor_risk_history (vendor_id, risk_score, risk_category, previous_score, score_delta, trigger_event, factors_json, explanation, is_demo, recorded_at)
+          VALUES (?, ?, ?, 0, ?, 'Compliance Renewal Window Approaching', ?, ?, 1, datetime('now', '-3 days'))
+        `).run(v1.id, current1.risk_score, current1.risk_category, current1.risk_score, current1.factors_json, current1.explanation);
+      }
+    }
+
+    if (v2) {
+      db.prepare(`
+        INSERT INTO vendor_risk_history (vendor_id, risk_score, risk_category, previous_score, score_delta, trigger_event, factors_json, explanation, is_demo, recorded_at)
+        VALUES (?, 0, 'Low Risk', NULL, 0, 'Initial Onboarding Baseline', '[]', 'Onboarded with valid DOT permit and Phase 1 corridor schedule.', 1, datetime('now', '-38 days'))
+      `).run(v2.id);
+      db.prepare(`
+        INSERT INTO vendor_risk_history (vendor_id, risk_score, risk_category, previous_score, score_delta, trigger_event, factors_json, explanation, is_demo, recorded_at)
+        VALUES (?, 12, 'Low Risk', 0, 12, 'DOT Carrier Safety Permit Expired', '[{"label":"Expired Compliance Documents","impact":12,"detail":"1 compliance document passed expiry date","severity":"critical"}]', 'Compliance document expired prior to renewal upload (+12).', 1, datetime('now', '-14 days'))
+      `).run(v2.id);
+      db.prepare(`
+        INSERT INTO vendor_risk_history (vendor_id, risk_score, risk_category, previous_score, score_delta, trigger_event, factors_json, explanation, is_demo, recorded_at)
+        VALUES (?, 36, 'Medium Risk', 12, 24, 'Midwest Cold-Chain Telemetry Rollout Overdue', '[{"label":"Delayed Projects","impact":14,"detail":"1 active project past deadline","severity":"medium"},{"label":"Overdue Milestones","impact":10,"detail":"2 incomplete milestones past due date","severity":"medium"}]', 'Schedule overrun and 2 overdue milestones elevated score to Medium Risk.', 1, datetime('now', '-5 days'))
+      `).run(v2.id);
+      const current2 = db.prepare(`SELECT risk_score, risk_category, factors_json, explanation FROM vendor_risk_assessments WHERE vendor_id = ?`).get(v2.id) as
+        | { risk_score: number; risk_category: string; factors_json: string; explanation: string }
+        | undefined;
+      if (current2) {
+        db.prepare(`
+          INSERT INTO vendor_risk_history (vendor_id, risk_score, risk_category, previous_score, score_delta, trigger_event, factors_json, explanation, is_demo, recorded_at)
+          VALUES (?, ?, ?, 36, ?, 'High-Severity Telemetry Outage Incident Logged', ?, ?, 1, datetime('now', '-2 days'))
+        `).run(v2.id, current2.risk_score, current2.risk_category, current2.risk_score - 36, current2.factors_json, current2.explanation);
+      }
+    }
+
+    if (v3) {
+      db.prepare(`
+        INSERT INTO vendor_risk_history (vendor_id, risk_score, risk_category, previous_score, score_delta, trigger_event, factors_json, explanation, is_demo, recorded_at)
+        VALUES (?, 0, 'Low Risk', NULL, 0, 'Initial Onboarding Baseline', '[]', 'ISO 9001 certified manufacturing supplier with clean baseline.', 1, datetime('now', '-60 days'))
+      `).run(v3.id);
+      db.prepare(`
+        INSERT INTO vendor_risk_history (vendor_id, risk_score, risk_category, previous_score, score_delta, trigger_event, factors_json, explanation, is_demo, recorded_at)
+        VALUES (?, 0, 'Low Risk', 0, 0, 'Plant Floor PLC Modernization Completed (5/5)', '[{"label":"Strong Performance Track Record","impact":-5,"detail":"Verified average rating of 5.0 / 5.0","severity":"positive"}]', 'Completed delivery ahead of SLA with 5.0/5.0 company rating.', 1, datetime('now', '-25 days'))
+      `).run(v3.id);
+    }
+  }
+
+  const existingActions = (db.prepare(`SELECT COUNT(*) AS c FROM corrective_actions`).get() as { c: number }).c;
+  if (existingActions === 0 && demoVendors[1]) {
+    const v1 = demoVendors[0];
+    const v2 = demoVendors[1];
+
+    const ca1 = db.prepare(`
+      INSERT INTO corrective_actions (
+        company_id, vendor_id, title, description, related_risk_factor, assigned_party,
+        due_date, priority, status, vendor_notes, is_demo
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'Critical', 'In Progress', ?, 1)
+    `).run(
+      demoCompany.id,
+      v2.id,
+      'Renew Expired DOT Cold-Chain Carrier Safety Permit',
+      'Upload renewed state DOT carrier inspection certificate into Compliance Vault and confirm zero active lapse across Corridor Route 7.',
+      'Expired Compliance Documents',
+      'Elena Rostova (Kestrel Compliance Lead)',
+      addDays(4),
+      'State inspection completed; awaiting PDF issuance from state portal.'
+    );
+    db.prepare(`
+      INSERT INTO corrective_action_updates (action_id, actor_name, actor_role, status_after, note)
+      VALUES (?, 'Claire Vance (Demo)', 'company', 'Pending', 'Corrective action assigned due to expired DOT Carrier Safety Permit.')
+    `).run(Number(ca1.lastInsertRowid));
+    db.prepare(`
+      INSERT INTO corrective_action_updates (action_id, actor_name, actor_role, status_after, note)
+      VALUES (?, 'Elena Rostova (Demo)', 'vendor', 'In Progress', 'Inspection passed on Wednesday; uploading official certificate upon portal issuance.')
+    `).run(Number(ca1.lastInsertRowid));
+
+    const ca2 = db.prepare(`
+      INSERT INTO corrective_actions (
+        company_id, vendor_id, title, description, related_risk_factor, assigned_party,
+        due_date, priority, status, vendor_notes, is_demo
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'High', 'Submitted for Review', ?, 1)
+    `).run(
+      demoCompany.id,
+      v2.id,
+      'Submit Failover SIM Root-Cause Report & Recovery Schedule',
+      'Provide cellular SIM failover remediation documentation for Route 7 gateway outage and revised calibration milestone dates.',
+      'Unresolved Incidents',
+      'Kestrel Fleet Telemetry Engineering',
+      addDays(2),
+      'Dual-SIM firmware patch deployed on 14 of 18 vehicles; full test log attached for review.'
+    );
+    db.prepare(`
+      INSERT INTO corrective_action_updates (action_id, actor_name, actor_role, status_after, note)
+      VALUES (?, 'Elena Rostova (Demo)', 'vendor', 'Submitted for Review', 'Completed dual-SIM failover patch verification; requesting company review.')
+    `).run(Number(ca2.lastInsertRowid));
+
+    if (v1) {
+      const ca3 = db.prepare(`
+        INSERT INTO corrective_actions (
+          company_id, vendor_id, title, description, related_risk_factor, assigned_party,
+          due_date, priority, status, vendor_notes, is_demo
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'Medium', 'Pending', '', 1)
+      `).run(
+        demoCompany.id,
+        v1.id,
+        'Upload Renewed $5M Cyber Liability Insurance Certificate',
+        'Policy renewal window is within 11 days. Upload updated binder before expiration to prevent compliance penalty.',
+        'Compliance Expiring Soon',
+        'Marcus Sterling (Vanguard Security Ops)',
+        addDays(9)
+      );
+      db.prepare(`
+        INSERT INTO corrective_action_updates (action_id, actor_name, actor_role, status_after, note)
+        VALUES (?, 'Claire Vance (Demo)', 'company', 'Pending', 'Preventive renewal tracking action created prior to 11-day expiry window.')
+      `).run(Number(ca3.lastInsertRowid));
+    }
+  }
+
+  const existingAudits = (db.prepare(`SELECT COUNT(*) AS c FROM audit_logs`).get() as { c: number }).c;
+  if (existingAudits === 0) {
+    recordAuditLog({
+      actorUserId: demoCompany.user_id,
+      actorEmail: demoCompany.email,
+      actorRole: 'company',
+      organizationCompanyId: demoCompany.id,
+      actionType: 'SYSTEM_BASELINE_INITIALIZED',
+      entityType: 'company',
+      entityId: demoCompany.id,
+      description: 'Demonstration workspace baseline initialized with immutable audit logging enabled.',
+      ipAddress: '127.0.0.1',
+      metadata: { is_demo: true },
+    });
+  }
+}
+

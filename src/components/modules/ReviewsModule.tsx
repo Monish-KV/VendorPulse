@@ -91,7 +91,7 @@ export default function ReviewsModule({ role }: { role: UserRole }) {
           type="button"
           disabled={eligible.length === 0}
           onClick={() => setModalOpen(true)}
-          className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-lg whitespace-nowrap cursor-pointer"
+          className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 rounded-lg whitespace-nowrap cursor-pointer"
         >
           <MessageSquarePlus className="w-4 h-4" />
           <span>
@@ -105,7 +105,7 @@ export default function ReviewsModule({ role }: { role: UserRole }) {
       {/* Analytics Split */}
       <div className="grid md:grid-cols-2 gap-6">
         <div className="bg-white border border-slate-200 rounded-xl p-6">
-          <p className="text-xs font-semibold text-teal-700">Vendor Performance Ratings (From Companies)</p>
+          <p className="text-xs font-semibold text-[#1D4ED8]">Vendor Performance Ratings (From Companies)</p>
           <div className="mt-2 flex items-center gap-3">
             <span className="text-3xl font-bold font-mono text-slate-900 tabular-nums">
               {avgVendor > 0 ? avgVendor.toFixed(1) : '—'}
@@ -131,7 +131,7 @@ export default function ReviewsModule({ role }: { role: UserRole }) {
         </div>
 
         <div className="bg-white border border-slate-200 rounded-xl p-6">
-          <p className="text-xs font-semibold text-blue-700">Company Collaboration Ratings (From Vendors)</p>
+          <p className="text-xs font-semibold text-[#1D4ED8]">Company Collaboration Ratings (From Vendors)</p>
           <div className="mt-2 flex items-center gap-3">
             <span className="text-3xl font-bold font-mono text-slate-900 tabular-nums">
               {avgCompany > 0 ? avgCompany.toFixed(1) : '—'}
@@ -159,7 +159,7 @@ export default function ReviewsModule({ role }: { role: UserRole }) {
 
       {error && <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800">{error}</div>}
       {feedbackMsg && (
-        <div className="p-3 bg-teal-50 border border-teal-200 rounded-lg text-xs text-teal-900">{feedbackMsg}</div>
+        <div className="p-3 bg-green-50 border border-green-200 rounded-md text-xs text-[#16A34A]">{feedbackMsg}</div>
       )}
 
       {/* Filter & Sort Controls */}
@@ -273,7 +273,7 @@ export default function ReviewsModule({ role }: { role: UserRole }) {
             </button>
             <button
               type="submit"
-              className="px-4 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg cursor-pointer"
+              className="px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg cursor-pointer"
             >
               Submit Verified Review
             </button>

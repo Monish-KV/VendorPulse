@@ -1,4 +1,5 @@
 let memoryToken: string | null = null;
+let unauthorizedHandler: (() => void) | null = null;
 
 export function setAuthToken(token: string | null) {
   memoryToken = token;
@@ -6,6 +7,10 @@ export function setAuthToken(token: string | null) {
 
 export function getAuthToken(): string | null {
   return memoryToken;
+}
+
+export function setUnauthorizedHandler(fn: (() => void) | null) {
+  unauthorizedHandler = fn;
 }
 
 export async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
@@ -27,6 +32,15 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    if (
+      res.status === 401 &&
+      !path.startsWith('/api/auth/login') &&
+      !path.startsWith('/api/auth/me') &&
+      !path.startsWith('/api/auth/change-password') &&
+      unauthorizedHandler
+    ) {
+      unauthorizedHandler();
+    }
     const err = new Error((data as { error?: string }).error || `Request failed (${res.status})`) as Error & {
       status?: number;
       payload?: Record<string, unknown>;

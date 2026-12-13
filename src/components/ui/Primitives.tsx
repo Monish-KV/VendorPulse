@@ -3,7 +3,7 @@ import { AlertTriangle, CheckCircle2, Clock, ShieldAlert, Star, X } from 'lucide
 
 export function StatusIndicator({ label }: { label: string }) {
   const normalized = label.toLowerCase();
-  let style = 'bg-slate-100 text-slate-700 border-slate-200';
+  let style = 'bg-[#F8FAFC] text-[#475569] border-[#E2E8F0]';
   let Icon = Clock;
 
   if (
@@ -13,22 +13,28 @@ export function StatusIndicator({ label }: { label: string }) {
     normalized.includes('valid') ||
     normalized.includes('fully paid') ||
     normalized.includes('resolved') ||
+    normalized.includes('improving') ||
     normalized === 'active' ||
     normalized === 'open' ||
-    normalized === 'sent'
+    normalized === 'configured' ||
+    normalized === 'sent' ||
+    normalized === 'email sent'
   ) {
-    style = 'bg-emerald-50 text-emerald-800 border-emerald-200';
+    style = 'bg-green-50 text-[#16A34A] border-green-200';
     Icon = CheckCircle2;
   } else if (
     normalized.includes('medium') ||
     normalized.includes('expiring') ||
     normalized.includes('partially') ||
     normalized.includes('investigation') ||
+    normalized.includes('submitted for review') ||
     normalized === 'pending' ||
     normalized === 'in progress' ||
-    normalized === 'not_configured'
+    normalized === 'not_configured' ||
+    normalized === 'not configured' ||
+    normalized === 'smtp not configured'
   ) {
-    style = 'bg-amber-50 text-amber-800 border-amber-200';
+    style = 'bg-amber-50 text-[#D97706] border-amber-200';
     Icon = AlertTriangle;
   } else if (
     normalized.includes('high') ||
@@ -37,17 +43,19 @@ export function StatusIndicator({ label }: { label: string }) {
     normalized.includes('expired') ||
     normalized.includes('rejected') ||
     normalized.includes('overdue') ||
+    normalized.includes('deteriorating') ||
+    normalized.includes('revoked') ||
     normalized.includes('failed')
   ) {
-    style = 'bg-red-50 text-red-800 border-red-200';
+    style = 'bg-red-50 text-[#DC2626] border-red-200';
     Icon = ShieldAlert;
   }
 
   return (
     <span
-      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 text-xs font-medium border rounded-md whitespace-nowrap shrink-0 ${style}`}
+      className={`inline-flex items-center gap-1.5 px-2 py-0.5 text-[11px] font-semibold border rounded whitespace-nowrap shrink-0 tracking-tight ${style}`}
     >
-      <Icon className="w-3.5 h-3.5 shrink-0" />
+      <Icon className="w-3 h-3 shrink-0" />
       <span>{label}</span>
     </span>
   );
@@ -61,7 +69,7 @@ export function StarRatingDisplay({ rating, size = 14 }: { rating: number; size?
         <Star
           key={star}
           style={{ width: size, height: size }}
-          className={star <= rounded ? 'fill-amber-400 text-amber-500' : 'text-slate-300'}
+          className={star <= rounded ? 'fill-amber-400 text-[#D97706]' : 'text-slate-300'}
         />
       ))}
     </span>
@@ -82,17 +90,17 @@ export function StarRatingInput({
           key={star}
           type="button"
           onClick={() => onChange(star)}
-          className="p-1 rounded hover:bg-slate-100 transition-colors focus-visible:outline-2 focus-visible:outline-teal-600"
+          className="p-1 rounded hover:bg-slate-100 transition-colors focus-visible:outline-2 focus-visible:outline-[#1D4ED8]"
           aria-label={`Rate ${star} stars`}
         >
           <Star
             className={`w-6 h-6 transition-colors ${
-              star <= value ? 'fill-amber-400 text-amber-500' : 'text-slate-300 hover:text-amber-300'
+              star <= value ? 'fill-amber-400 text-[#D97706]' : 'text-slate-300 hover:text-amber-300'
             }`}
           />
         </button>
       ))}
-      <span className="ml-2 text-sm font-medium text-slate-700 tabular-nums">{value} / 5</span>
+      <span className="ml-2 text-sm font-mono font-semibold text-[#0F172A] tabular-nums">{value} / 5</span>
     </div>
   );
 }
@@ -114,23 +122,23 @@ export function Modal({
 }) {
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4 overflow-y-auto">
-      <div className={`w-full ${maxWidth} bg-white border border-slate-200 rounded-xl shadow-xl overflow-hidden my-8`}>
-        <div className="flex items-start justify-between gap-4 px-6 py-4 border-b border-slate-200 bg-slate-50/70">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/60 p-4 overflow-y-auto">
+      <div className={`w-full ${maxWidth} bg-white border border-[#E2E8F0] rounded-lg shadow-lg overflow-hidden my-8`}>
+        <div className="flex items-start justify-between gap-4 px-6 py-4 border-b border-[#E2E8F0] bg-[#F8FAFC]">
           <div>
-            <h3 className="text-lg font-semibold text-slate-900">{title}</h3>
-            {subtitle && <p className="text-sm text-slate-500 mt-0.5">{subtitle}</p>}
+            <h3 className="text-base font-semibold text-[#0F172A]">{title}</h3>
+            {subtitle && <p className="text-xs text-[#64748B] mt-0.5">{subtitle}</p>}
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 rounded-lg transition-colors"
+            className="p-1.5 text-[#64748B] hover:text-[#0F172A] hover:bg-slate-200/70 rounded transition-colors cursor-pointer"
             aria-label="Close modal"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
-        <div className="p-6 max-h-[80vh] overflow-y-auto">{children}</div>
+        <div className="p-6 max-h-[82vh] overflow-y-auto">{children}</div>
       </div>
     </div>
   );
@@ -148,14 +156,14 @@ export function EmptyState({
   onAction?: () => void;
 }) {
   return (
-    <div className="bg-white border border-slate-200 rounded-xl p-10 text-center">
-      <h4 className="text-base font-semibold text-slate-900">{title}</h4>
-      <p className="text-sm text-slate-500 mt-1.5 max-w-md mx-auto">{description}</p>
+    <div className="bg-white border border-[#E2E8F0] rounded-lg p-10 text-center">
+      <h4 className="text-sm font-semibold text-[#0F172A]">{title}</h4>
+      <p className="text-xs text-[#64748B] mt-1.5 max-w-md mx-auto leading-relaxed">{description}</p>
       {actionLabel && onAction && (
         <button
           type="button"
           onClick={onAction}
-          className="mt-4 px-4 py-2 text-sm font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap"
+          className="mt-4 px-4 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-md transition-colors whitespace-nowrap cursor-pointer"
         >
           {actionLabel}
         </button>
@@ -170,4 +178,9 @@ export function formatCurrency(amount: number): string {
     currency: 'USD',
     maximumFractionDigits: 0,
   }).format(amount || 0);
+}
+
+export function formatUtcTimestamp(ts: string | null | undefined): string {
+  if (!ts) return '—';
+  return ts.replace('T', ' ').slice(0, 19);
 }

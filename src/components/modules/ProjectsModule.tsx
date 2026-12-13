@@ -161,10 +161,10 @@ export default function ProjectsModule({ role }: { role: UserRole }) {
                   <div
                     className={`h-full transition-all ${
                       p.status === 'Delayed'
-                        ? 'bg-red-600'
+                        ? 'bg-[#DC2626]'
                         : p.status === 'Completed'
-                        ? 'bg-emerald-600'
-                        : 'bg-teal-600'
+                        ? 'bg-[#16A34A]'
+                        : 'bg-[#1D4ED8]'
                     }`}
                     style={{ width: `${p.progress_percent}%` }}
                   />
@@ -186,7 +186,7 @@ export default function ProjectsModule({ role }: { role: UserRole }) {
                           <button
                             type="button"
                             onClick={() => toggleMilestone(ms.id, ms.is_completed)}
-                            className="mt-0.5 text-slate-700 hover:text-teal-700 cursor-pointer"
+                            className="mt-0.5 text-slate-700 hover:text-[#1D4ED8] cursor-pointer"
                             aria-label={`Toggle milestone ${ms.title}`}
                           >
                             {ms.is_completed ? (
@@ -276,7 +276,7 @@ export default function ProjectsModule({ role }: { role: UserRole }) {
             </button>
             <button
               type="submit"
-              className="px-4 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg cursor-pointer"
+              className="px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg cursor-pointer"
             >
               Add Milestone
             </button>

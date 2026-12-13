@@ -1,6 +1,6 @@
-# VendorPulse — Intelligent Vendor Risk Management Platform
+# VendorPulse — Vendor Intelligence Control Center
 
-VendorPulse is a full-stack B2B vendor operations and risk management platform built with **React, TypeScript, Tailwind CSS, Express, SQLite (`better-sqlite3`), Multer, and Nodemailer**.
+VendorPulse is a full-stack B2B vendor operations, governance, and risk intelligence platform built with **React, TypeScript, Tailwind CSS, Express, SQLite (`better-sqlite3`), Recharts, Multer, and Nodemailer**.
 
 ---
 
@@ -11,7 +11,7 @@ VendorPulse is a full-stack B2B vendor operations and risk management platform b
 - **npm** (included with Node.js)
 
 ### Installation & Startup
-1. Open a terminal (PowerShell or Command Prompt) in the project root folder:
+1. Install dependencies:
    ```bash
    npm install
    ```
@@ -26,29 +26,46 @@ VendorPulse is a full-stack B2B vendor operations and risk management platform b
    ```
 4. Open your browser to **http://localhost:3000**.
 
-### Production Build
+### Production Deployment
+In production (`NODE_ENV=production`), `SESSION_SECRET` is strictly required (minimum 16 characters, no fallback secret):
 ```bash
+export NODE_ENV=production
+export SESSION_SECRET="replace-with-strong-random-32-char-secret"
 npm run build
 npm start
 ```
 
 ---
 
-## 2. Database Setup & Initialization
+## 2. Database Setup & Additive Migrations
 
-VendorPulse uses **SQLite (`vendorpulse.db`)** with `PRAGMA foreign_keys = ON` and 16 relational tables (`users`, `auth_tokens`, `companies`, `vendors`, `work_opportunities`, `work_applications`, `projects`, `project_milestones`, `project_history`, `contracts`, `payments`, `reviews`, `compliance_documents`, `incidents`, `vendor_risk_assessments`, `notifications`).
+VendorPulse uses **SQLite (`vendorpulse.db`)** with `PRAGMA foreign_keys = ON` and additive migrations in `server/db.ts`. Existing tables (`users`, `auth_tokens`, `companies`, `vendors`, `work_opportunities`, `work_applications`, `projects`, `project_milestones`, `project_history`, `contracts`, `payments`, `reviews`, `compliance_documents`, `incidents`, `vendor_risk_assessments`, `notifications`) are preserved alongside:
 
-- **Zero manual setup required:** On first startup, `server/db.ts` automatically creates `vendorpulse.db` and initializes all tables.
-- **Automatic Demo Seeding:** If the database has no users, `server/seed.ts` seeds clearly labeled demonstration records and computes initial risk scores deterministically.
-- **Resetting the Database:** Stop the server, delete `vendorpulse.db` (and `vendorpulse.db-wal` / `vendorpulse.db-shm` if present), and restart `npm run dev`.
+- `auth_rate_limits`: Auth rate-limiting & 15-minute lockouts (IP+account pair & IP caps).
+- `auth_sessions`: Server-tracked revocable sessions (hashed token IDs, expiration, revocation reason).
+- `audit_logs`: Immutable append-only audit trail protected by SQLite `BEFORE UPDATE` and `BEFORE DELETE` triggers.
+- `vendor_risk_history`: Timestamped risk score snapshots, deltas, and trigger events.
+- `corrective_actions` & `corrective_action_updates`: Risk remediation workflow and file evidence audit trail.
+
+- **Zero manual setup required:** `server/db.ts` initializes and migrates `vendorpulse.db` automatically on startup without overwriting existing records.
+- **Automatic Demo Seeding:** `server/seed.ts` seeds clearly labeled demonstration records (`is_demo = 1`) and backfills baseline risk history, corrective actions, and baseline audit records when empty.
 
 ---
 
-## 3. Configuring Real Email Integration (SMTP)
+## 3. Security Hardening & Immutable Audit Logging
 
-VendorPulse sends real verification OTPs, password reset codes, and automated workflow notifications via **Nodemailer**.
+- **Rate Limiting:** Auth endpoints (`login`, `register`, `verify-email`, `resend-verification`, `forgot-password`, `reset-password`) enforce a 5-failed-attempt limit with a 15-minute lockout (`429`) keyed by IP + account so attackers cannot lock out other users from external IPs.
+- **Password Complexity:** Registration, password reset, and change-password require `>= 8` characters, uppercase, lowercase, digit, and special character.
+- **Session Control:** Tokens are tracked in `auth_sessions`, invalidated on password change/reset, and support single-session revocation or **Logout All Active Sessions** in **Security & Settings**.
+- **Immutable Audit Ledger:** Every authentication and business mutation writes sanitized metadata (redacting passwords, OTPs, and tokens) into `audit_logs`, which cannot be modified or deleted via API or SQLite queries.
 
-1. Edit `.env` (or add secrets in the AI Studio **Secrets** panel):
+---
+
+## 4. Configuring Real Email Integration (SMTP)
+
+VendorPulse sends real verification OTPs, password reset codes, and workflow notifications via **Nodemailer**.
+
+1. Edit `.env` (or configure AI Studio **Secrets**):
    ```env
    SMTP_HOST=smtp.gmail.com
    SMTP_PORT=587
@@ -57,17 +74,11 @@ VendorPulse sends real verification OTPs, password reset codes, and automated wo
    SMTP_PASS=your-16-character-app-password
    SMTP_FROM="VendorPulse <your-email@gmail.com>"
    ```
-   > **Gmail tip:** Enable 2-Step Verification on your Google Account and generate a 16-character **App Password** for `SMTP_PASS`. You can also use Mailtrap, Brevo, SendGrid, or Outlook SMTP.
-2. Restart the server (`npm run dev`).
-3. Verify the status inside **Profile & Email Setup** in the app—it updates from `SMTP Not Configured` to `Configured`.
-
-When SMTP credentials are omitted, VendorPulse honestly reports `SMTP Not Configured`, blocks unverified registrations until verified, and keeps all in-app notifications operating normally.
+2. Restart the server and inspect **Security & Settings** to verify `Configured` status.
 
 ---
 
-## 4. Demonstration Login Credentials
-
-Use the quick-launch buttons on the Landing Page / Sign-In screen or enter credentials manually:
+## 5. Demonstration Login Credentials
 
 | Role | Email | Password | Organization |
 |---|---|---|---|
@@ -78,12 +89,9 @@ Use the quick-launch buttons on the Landing Page / Sign-In screen or enter crede
 
 ---
 
-## 5. Testing End-to-End Workflows
+## 6. Testing End-to-End Workflows
 
-1. **Real Registration & Email Verification:** Configure SMTP in `.env`, register a new Company or Vendor account with a real email address, enter the 6-digit OTP from your inbox, and verify unverified login blocking.
-2. **Password Reset:** Click *Forgot password?*, receive the 6-digit OTP by email, and set a new password.
-3. **Opportunity -> Application -> Auto-Project:** Log in as Company, publish an Opportunity; log in as Vendor, submit a proposal (duplicate bids are blocked); switch back to Company and click **Approve & Create Project**.
-4. **Milestones & Progress:** Toggle milestones in **Projects** and watch progress percentage and project history update automatically.
-5. **Contracts & Payment Balances:** Create a contract on a project (expiring within 7 days triggers highlighted expiry alerts) and record partial/full payments to verify `Outstanding = Total - Paid`.
-6. **Two-Way Reviews:** Mark a project `Completed`, submit a Company -> Vendor review and a Vendor -> Company review (duplicate reviews are blocked).
-7. **Explainable Risk Engine:** Upload an expired compliance document or report an incident and observe the vendor's 0–100 risk score, contributing factors, and corrective recommendations recalculate immediately.
+1. **Cobalt Enterprise Control Center:** Sign in as Company or Vendor to inspect portfolio risk distribution, risk trend charts, contract exposure, overdue alerts, and collapsible sidebar navigation.
+2. **Risk Intelligence Timeline & What-If Simulator:** Open **Risk Intelligence** -> **Risk Timeline** to compare improving vs. deteriorating trajectories; open **What-If Simulator** (Company) to model hypothetical delays, compliance expiries, or incidents without mutating real database records.
+3. **Corrective Actions:** Assign a corrective action as Company, submit progress notes and evidence file as Vendor, and approve/reject completion as Company (risk only improves when underlying operational risk factors recover).
+4. **Security & Audit Logs:** Inspect filtered, paginated immutable audit events and verify **Account Security Settings** (password change, active session revocation, and Logout All Active Sessions).

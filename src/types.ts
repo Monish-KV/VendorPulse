@@ -66,6 +66,7 @@ export interface VendorProfile {
 
 export interface AuthContextData {
   token?: string;
+  sessionRef?: string;
   user: UserAccount;
   companyProfile: CompanyProfile | null;
   vendorProfile: VendorProfile | null;
@@ -90,6 +91,141 @@ export interface RiskAssessment {
   explanation: string;
   recommendations: string[];
   updated_at: string;
+}
+
+export interface RiskHistoryEntry {
+  id: number;
+  vendor_id: number;
+  vendor_name?: string;
+  business_category?: string;
+  risk_score: number;
+  risk_category: 'Low Risk' | 'Medium Risk' | 'High Risk';
+  score_delta: number;
+  trigger_event: string;
+  explanation: string;
+  factors: RiskFactor[];
+  is_demo: number;
+  recorded_at: string;
+}
+
+export interface RiskTrendSummary {
+  vendor_id: number;
+  vendor_name: string;
+  business_category: string;
+  is_demo: number;
+  current_score: number;
+  current_category: 'Low Risk' | 'Medium Risk' | 'High Risk';
+  initial_score: number;
+  latest_delta: number | null;
+  latest_trigger: string | null;
+  net_change: number;
+  trajectory: 'Improving' | 'Deteriorating' | 'Stable';
+}
+
+export interface RiskSimulationPayload {
+  vendorId: number;
+  scenario: {
+    additionalDelayedProjects: number;
+    additionalOverdueMilestones: number;
+    overrideAvgRating: number | null;
+    additionalExpiredDocs: number;
+    additionalExpiringDocs: number;
+    additionalCriticalIncidents: number;
+    additionalHighIncidents: number;
+    additionalMediumIncidents: number;
+    repeatedOperationalFailures: number;
+  };
+}
+
+export interface RiskSimulationResult {
+  vendorName: string;
+  isHypothetical: true;
+  current: {
+    riskScore: number;
+    riskCategory: 'Low Risk' | 'Medium Risk' | 'High Risk';
+    factors: RiskFactor[];
+    explanation: string;
+    recommendations: string[];
+  };
+  simulated: {
+    riskScore: number;
+    riskCategory: 'Low Risk' | 'Medium Risk' | 'High Risk';
+    factors: RiskFactor[];
+    explanation: string;
+    recommendations: string[];
+  };
+  scoreDelta: number;
+  categoryChanged: boolean;
+  addedDrivers: string[];
+}
+
+export interface CorrectiveActionUpdate {
+  id: number;
+  action_id: number;
+  actor_user_id: number | null;
+  actor_name: string;
+  actor_role: UserRole;
+  status_after: string;
+  note: string;
+  evidence_filename: string;
+  created_at: string;
+}
+
+export interface CorrectiveAction {
+  id: number;
+  company_id: number;
+  vendor_id: number;
+  company_name: string;
+  vendor_name: string;
+  business_category: string;
+  risk_score: number;
+  risk_category: string;
+  title: string;
+  description: string;
+  related_risk_factor: string;
+  assigned_party: string;
+  due_date: string;
+  priority: 'Low' | 'Medium' | 'High' | 'Critical';
+  status: 'Pending' | 'In Progress' | 'Submitted for Review' | 'Completed' | 'Overdue';
+  vendor_notes: string;
+  company_review_notes: string;
+  evidence_file_path: string;
+  evidence_original_filename: string;
+  is_demo: number;
+  created_at: string;
+  updated_at: string;
+  completed_at: string | null;
+  updates: CorrectiveActionUpdate[];
+}
+
+export interface AuditLogEntry {
+  id: number;
+  actor_user_id: number | null;
+  actor_email: string;
+  actor_role: string;
+  organization_company_id: number | null;
+  action_type: string;
+  entity_type: string;
+  entity_id: string;
+  description: string;
+  metadata_json: string;
+  metadata: Record<string, unknown>;
+  ip_address: string;
+  user_agent: string;
+  session_ref: string;
+  created_at: string;
+}
+
+export interface SessionInfo {
+  session_ref: string;
+  ip_address: string;
+  user_agent: string;
+  created_at: string;
+  last_seen_at: string;
+  expires_at: string;
+  revoked: number;
+  revoked_reason: string;
+  is_current: boolean;
 }
 
 export interface WorkOpportunity {
@@ -285,7 +421,9 @@ export type WorkspaceTab =
   | 'payments'
   | 'reviews'
   | 'risk'
+  | 'corrective'
   | 'compliance'
   | 'incidents'
+  | 'audit_logs'
   | 'notifications'
   | 'settings';

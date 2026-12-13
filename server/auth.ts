@@ -1,17 +1,37 @@
 import crypto from 'crypto';
 import type { NextFunction, Request, Response } from 'express';
+import { extractRequestNetworkMeta } from './audit.ts';
 import db from './db.ts';
 
-const EPHEMERAL_SECRET = crypto.randomBytes(32).toString('hex');
+const DEV_EPHEMERAL_SECRET = crypto.randomBytes(32).toString('hex');
+
+export function ensureProductionSecurityConfig(): void {
+  if (process.env.NODE_ENV === 'production') {
+    const configured = (process.env.SESSION_SECRET || '').trim();
+    if (!configured || configured.length < 16) {
+      throw new Error(
+        'FATAL SECURITY ERROR: SESSION_SECRET must be set (minimum 16 characters) in production environment.'
+      );
+    }
+  }
+}
+
 function getSessionSecret(): string {
-  return (process.env.SESSION_SECRET || '').trim() || EPHEMERAL_SECRET;
+  const configured = (process.env.SESSION_SECRET || '').trim();
+  if (configured) return configured;
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('SESSION_SECRET is required in production.');
+  }
+  return DEV_EPHEMERAL_SECRET;
 }
 
 export const SESSION_COOKIE_NAME = 'vp_session';
+const SESSION_DURATION_MS = 7 * 24 * 60 * 60 * 1000;
 
 export interface AuthSessionPayload {
   userId: number;
   role: 'company' | 'vendor';
+  sid: string;
   exp: number;
 }
 
@@ -25,14 +45,21 @@ export interface AuthenticatedRequest extends Request {
     is_demo: number;
     company_id: number | null;
     vendor_id: number | null;
+    session_id_hash: string;
+    session_ref: string;
   };
 }
 
-export function signSessionToken(payload: { userId: number; role: 'company' | 'vendor' }): string {
+export function hashSessionId(rawSessionId: string): string {
+  return crypto.createHash('sha256').update(rawSessionId).digest('hex');
+}
+
+export function signSessionToken(payload: { userId: number; role: 'company' | 'vendor'; sid: string }): string {
   const fullPayload: AuthSessionPayload = {
     userId: payload.userId,
     role: payload.role,
-    exp: Date.now() + 7 * 24 * 60 * 60 * 1000,
+    sid: payload.sid,
+    exp: Date.now() + SESSION_DURATION_MS,
   };
   const encoded = Buffer.from(JSON.stringify(fullPayload), 'utf8').toString('base64url');
   const sig = crypto.createHmac('sha256', getSessionSecret()).update(encoded).digest('base64url');
@@ -53,13 +80,59 @@ export function verifySessionToken(token: string): AuthSessionPayload | null {
 
   try {
     const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as AuthSessionPayload;
-    if (!parsed.userId || !parsed.role || !parsed.exp || parsed.exp < Date.now()) {
+    if (!parsed.userId || !parsed.role || !parsed.sid || !parsed.exp || parsed.exp < Date.now()) {
       return null;
     }
     return parsed;
   } catch {
     return null;
   }
+}
+
+export function createPersistedSession(
+  req: Request,
+  res: Response,
+  user: { id: number; role: 'company' | 'vendor' }
+): { token: string; sessionIdHash: string; sessionRef: string } {
+  const rawSid = crypto.randomBytes(24).toString('hex');
+  const sessionIdHash = hashSessionId(rawSid);
+  const sessionRef = sessionIdHash.slice(0, 12);
+  const expiresAt = new Date(Date.now() + SESSION_DURATION_MS).toISOString();
+  const { ipAddress, userAgent } = extractRequestNetworkMeta(req);
+
+  db.prepare(`
+    INSERT INTO auth_sessions (session_id_hash, user_id, user_agent, ip_address, expires_at, revoked)
+    VALUES (?, ?, ?, ?, ?, 0)
+  `).run(sessionIdHash, user.id, userAgent, ipAddress, expiresAt);
+
+  const token = signSessionToken({ userId: user.id, role: user.role, sid: rawSid });
+  setSessionCookie(req, res, token);
+  return { token, sessionIdHash, sessionRef };
+}
+
+export function revokeSessionByHash(sessionIdHash: string, reason: string): void {
+  db.prepare(`
+    UPDATE auth_sessions
+    SET revoked = 1, revoked_reason = ?
+    WHERE session_id_hash = ? AND revoked = 0
+  `).run(reason, sessionIdHash);
+}
+
+export function revokeAllUserSessions(userId: number, reason: string, exceptSessionHash?: string): number {
+  if (exceptSessionHash) {
+    const res = db.prepare(`
+      UPDATE auth_sessions
+      SET revoked = 1, revoked_reason = ?
+      WHERE user_id = ? AND revoked = 0 AND session_id_hash != ?
+    `).run(reason, userId, exceptSessionHash);
+    return res.changes;
+  }
+  const res = db.prepare(`
+    UPDATE auth_sessions
+    SET revoked = 1, revoked_reason = ?
+    WHERE user_id = ? AND revoked = 0
+  `).run(reason, userId);
+  return res.changes;
 }
 
 export function parseCookieHeader(cookieHeader: string | undefined): Record<string, string> {
@@ -133,26 +206,41 @@ export function extractRequestToken(req: Request): { token: string | null; viaCo
   return { token: null, viaCookie: false };
 }
 
-export function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+export function validateActiveSessionFromRequest(req: Request): {
+  user: AuthenticatedRequest['authUser'] | null;
+  error?: string;
+} {
   const { token, viaCookie } = extractRequestToken(req);
   if (!token) {
-    res.status(401).json({ error: 'Authentication required.' });
-    return;
+    return { user: null, error: 'Authentication required.' };
   }
 
   if (viaCookie && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
     const hasCustomHeader = req.headers['x-requested-with'] === 'VendorPulse';
     if (!hasCustomHeader && !isOriginAllowed(req)) {
-      res.status(403).json({ error: 'Cross-origin request blocked.' });
-      return;
+      return { user: null, error: 'Cross-origin request blocked.' };
     }
   }
 
   const payload = verifySessionToken(token);
   if (!payload) {
-    res.status(401).json({ error: 'Invalid or expired session.' });
-    return;
+    return { user: null, error: 'Invalid or expired session.' };
   }
+
+  const sessionIdHash = hashSessionId(payload.sid);
+  const sessionRow = db.prepare(`
+    SELECT id, revoked, expires_at
+    FROM auth_sessions
+    WHERE session_id_hash = ? AND user_id = ?
+  `).get(sessionIdHash, payload.userId) as
+    | { id: number; revoked: number; expires_at: string }
+    | undefined;
+
+  if (!sessionRow || sessionRow.revoked === 1 || new Date(sessionRow.expires_at).getTime() <= Date.now()) {
+    return { user: null, error: 'Session has been revoked or expired. Please sign in again.' };
+  }
+
+  db.prepare(`UPDATE auth_sessions SET last_seen_at = datetime('now') WHERE id = ?`).run(sessionRow.id);
 
   const user = db.prepare(`
     SELECT id, email, role, full_name, email_verified, is_demo
@@ -163,13 +251,11 @@ export function requireAuth(req: AuthenticatedRequest, res: Response, next: Next
     | undefined;
 
   if (!user) {
-    res.status(401).json({ error: 'Account not found.' });
-    return;
+    return { user: null, error: 'Account not found.' };
   }
 
   if (!user.email_verified) {
-    res.status(403).json({ error: 'Email verification required before accessing protected features.' });
-    return;
+    return { user: null, error: 'Email verification required before accessing protected features.' };
   }
 
   const company = user.role === 'company'
@@ -179,11 +265,24 @@ export function requireAuth(req: AuthenticatedRequest, res: Response, next: Next
     ? (db.prepare('SELECT id FROM vendors WHERE user_id = ?').get(user.id) as { id: number } | undefined)
     : undefined;
 
-  req.authUser = {
-    ...user,
-    company_id: company?.id ?? null,
-    vendor_id: vendor?.id ?? null,
+  return {
+    user: {
+      ...user,
+      company_id: company?.id ?? null,
+      vendor_id: vendor?.id ?? null,
+      session_id_hash: sessionIdHash,
+      session_ref: sessionIdHash.slice(0, 12),
+    },
   };
+}
+
+export function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+  const { user, error } = validateActiveSessionFromRequest(req);
+  if (!user) {
+    res.status(401).json({ error: error || 'Authentication required.' });
+    return;
+  }
+  req.authUser = user;
   next();
 }
 

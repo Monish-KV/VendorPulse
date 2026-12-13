@@ -10,20 +10,25 @@ import {
   FileText,
   FolderKanban,
   LayoutDashboard,
+  Lock,
   LogOut,
   Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
   Settings,
   ShieldAlert,
   ShieldCheck,
   Star,
   X,
 } from 'lucide-react';
-import { apiRequest, setAuthToken } from './api.ts';
+import { apiRequest, setAuthToken, setUnauthorizedHandler } from './api.ts';
 import AuthPortal from './components/AuthPortal.tsx';
 import CompanyDashboard from './components/CompanyDashboard.tsx';
 import LandingPage from './components/LandingPage.tsx';
 import VendorDashboard from './components/VendorDashboard.tsx';
+import AuditLogsModule from './components/modules/AuditLogsModule.tsx';
 import ContractsPaymentsModule from './components/modules/ContractsPaymentsModule.tsx';
+import CorrectiveActionsModule from './components/modules/CorrectiveActionsModule.tsx';
 import { NotificationsModule, ProfileSettingsModule } from './components/modules/NotificationsSettingsModule.tsx';
 import OpportunitiesModule from './components/modules/OpportunitiesModule.tsx';
 import ProjectsModule from './components/modules/ProjectsModule.tsx';
@@ -43,33 +48,37 @@ interface NavItem {
 }
 
 const COMPANY_NAV: NavItem[] = [
-  { id: 'overview', label: 'Dashboard & Analytics', icon: LayoutDashboard },
+  { id: 'overview', label: 'Control Center', icon: LayoutDashboard },
   { id: 'vendors', label: 'Vendors', icon: Building2 },
   { id: 'opportunities', label: 'Opportunities & Bids', icon: Briefcase },
   { id: 'projects', label: 'Projects', icon: FolderKanban },
   { id: 'contracts', label: 'Contracts', icon: FileText },
   { id: 'payments', label: 'Payments', icon: CreditCard },
-  { id: 'reviews', label: 'Two-Way Reviews', icon: Star },
-  { id: 'risk', label: 'Risk Assessment', icon: ShieldAlert },
+  { id: 'risk', label: 'Risk Intelligence', icon: ShieldAlert },
+  { id: 'corrective', label: 'Corrective Actions', icon: ClipboardCheck },
   { id: 'compliance', label: 'Vendor Compliance', icon: FileCheck2 },
   { id: 'incidents', label: 'Incidents', icon: AlertTriangle },
+  { id: 'reviews', label: 'Two-Way Reviews', icon: Star },
+  { id: 'audit_logs', label: 'Security & Audit Logs', icon: Lock },
   { id: 'notifications', label: 'Notifications', icon: Bell },
-  { id: 'settings', label: 'Profile & Email Setup', icon: Settings },
+  { id: 'settings', label: 'Security & Settings', icon: Settings },
 ];
 
 const VENDOR_NAV: NavItem[] = [
-  { id: 'overview', label: 'Vendor Dashboard', icon: LayoutDashboard },
+  { id: 'overview', label: 'Vendor Control Center', icon: LayoutDashboard },
   { id: 'opportunities', label: 'Work Opportunities', icon: Briefcase },
   { id: 'projects', label: 'Assigned Projects', icon: FolderKanban },
   { id: 'contracts', label: 'Contracts', icon: FileText },
   { id: 'payments', label: 'Payments', icon: CreditCard },
-  { id: 'compliance', label: 'Compliance Vault', icon: ClipboardCheck },
-  { id: 'risk', label: 'My Risk Standing', icon: ShieldAlert },
+  { id: 'risk', label: 'Risk Standing & Timeline', icon: ShieldAlert },
+  { id: 'corrective', label: 'Corrective Actions', icon: ClipboardCheck },
+  { id: 'compliance', label: 'Compliance Vault', icon: FileCheck2 },
   { id: 'reviews', label: 'Two-Way Reviews', icon: Star },
   { id: 'incidents', label: 'Incidents', icon: AlertTriangle },
   { id: 'vendors', label: 'Vendor Directory', icon: Building2 },
+  { id: 'audit_logs', label: 'Security & Audit Logs', icon: Lock },
   { id: 'notifications', label: 'Notifications', icon: Bell },
-  { id: 'settings', label: 'Profile & Email Setup', icon: Settings },
+  { id: 'settings', label: 'Security & Settings', icon: Settings },
 ];
 
 export default function App() {
@@ -80,7 +89,16 @@ export default function App() {
   const [presetRole, setPresetRole] = useState<UserRole>('company');
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('overview');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
+
+  function forceReturnToSignIn() {
+    setAuthToken(null);
+    setAuth(null);
+    setAuthMode('login');
+    setViewMode('auth');
+    setActiveTab('overview');
+  }
 
   async function refreshNotificationsCount() {
     try {
@@ -92,6 +110,9 @@ export default function App() {
   }
 
   useEffect(() => {
+    setUnauthorizedHandler(() => {
+      forceReturnToSignIn();
+    });
     apiRequest<AuthContextData>('/api/auth/me')
       .then((ctx) => {
         if (ctx.token) setAuthToken(ctx.token);
@@ -102,6 +123,7 @@ export default function App() {
         setAuth(null);
       })
       .finally(() => setCheckingSession(false));
+    return () => setUnauthorizedHandler(null);
   }, []);
 
   async function handleQuickDemoLogin(email: string, password: string) {
@@ -134,8 +156,8 @@ export default function App() {
 
   if (checkingSession) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center">
-        <div className="text-sm font-medium text-slate-600">Loading VendorPulse workspace...</div>
+      <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center">
+        <div className="text-sm font-medium text-[#64748B]">Loading VendorPulse Control Center...</div>
       </div>
     );
   }
@@ -176,25 +198,44 @@ export default function App() {
       : auth.vendorProfile?.vendor_name || auth.user.full_name;
 
   return (
-    <div className="min-h-screen bg-slate-50 flex">
-      {/* Desktop Sidebar */}
-      <aside className="hidden lg:flex lg:w-64 lg:flex-col bg-slate-900 text-slate-200 border-r border-slate-800 shrink-0">
-        <div className="px-5 py-5 border-b border-slate-800 flex items-center gap-2.5">
-          <span className="w-7 h-7 rounded-md bg-teal-600 text-white flex items-center justify-center shrink-0">
-            <ShieldCheck className="w-4 h-4" />
-          </span>
-          <span className="text-lg font-bold tracking-tight text-white">VendorPulse</span>
+    <div className="min-h-screen bg-[#F8FAFC] flex">
+      {/* Persistent Collapsible Desktop Sidebar */}
+      <aside
+        className={`hidden lg:flex lg:flex-col bg-[#0F172A] text-slate-200 border-r border-slate-800 shrink-0 transition-all duration-200 ${
+          sidebarCollapsed ? 'lg:w-[72px]' : 'lg:w-64'
+        }`}
+      >
+        <div className="px-4 py-4 border-b border-slate-800 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="w-7 h-7 rounded bg-[#1D4ED8] text-white flex items-center justify-center shrink-0">
+              <ShieldCheck className="w-4 h-4" />
+            </span>
+            {!sidebarCollapsed && (
+              <span className="text-base font-bold tracking-tight text-white truncate">VendorPulse</span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => setSidebarCollapsed((c) => !c)}
+            className="p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 rounded cursor-pointer shrink-0"
+            aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          >
+            {sidebarCollapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
+          </button>
         </div>
 
-        <div className="px-4 py-3 border-b border-slate-800/80 text-xs">
-          <p className="text-slate-400">
-            {auth.user.role === 'company' ? 'Company Workspace' : 'Vendor Portal'}
-            {auth.user.is_demo === 1 ? ' · Demo' : ''}
-          </p>
-          <p className="font-semibold text-white truncate mt-0.5">{orgName}</p>
-        </div>
+        {!sidebarCollapsed && (
+          <div className="px-4 py-3 border-b border-slate-800/80 text-xs">
+            <p className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
+              {auth.user.role === 'company' ? 'Company Control Center' : 'Vendor Portal'}
+              {auth.user.is_demo === 1 ? ' · DEMO' : ''}
+            </p>
+            <p className="font-semibold text-white truncate mt-0.5">{orgName}</p>
+          </div>
+        )}
 
-        <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
+        <nav className="flex-1 px-2.5 py-3 space-y-1 overflow-y-auto">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
@@ -202,19 +243,22 @@ export default function App() {
               <button
                 key={item.id}
                 type="button"
+                title={sidebarCollapsed ? item.label : undefined}
                 onClick={() => setActiveTab(item.id)}
-                className={`w-full flex items-center justify-between gap-2.5 px-3 py-2 text-xs font-medium rounded-lg transition-colors cursor-pointer ${
+                className={`w-full flex items-center ${
+                  sidebarCollapsed ? 'justify-center px-2' : 'justify-between px-3'
+                } gap-2.5 py-2 text-xs font-medium rounded-md transition-colors cursor-pointer ${
                   active
-                    ? 'bg-teal-600 text-white'
+                    ? 'bg-[#1D4ED8] text-white'
                     : 'text-slate-300 hover:bg-slate-800 hover:text-white'
                 }`}
               >
                 <span className="flex items-center gap-2.5 truncate">
                   <Icon className="w-4 h-4 shrink-0" />
-                  <span className="truncate">{item.label}</span>
+                  {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
                 </span>
-                {item.id === 'notifications' && unreadCount > 0 && (
-                  <span className="px-1.5 py-0.5 text-[10px] font-mono font-semibold bg-amber-500 text-slate-950 rounded">
+                {!sidebarCollapsed && item.id === 'notifications' && unreadCount > 0 && (
+                  <span className="px-1.5 py-0.5 text-[10px] font-mono font-semibold bg-[#D97706] text-white rounded">
                     {unreadCount}
                   </span>
                 )}
@@ -223,14 +267,17 @@ export default function App() {
           })}
         </nav>
 
-        <div className="p-3 border-t border-slate-800">
+        <div className="p-2.5 border-t border-slate-800">
           <button
             type="button"
+            title={sidebarCollapsed ? 'Sign Out' : undefined}
             onClick={handleLogout}
-            className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-white rounded-lg transition-colors cursor-pointer"
+            className={`w-full flex items-center ${
+              sidebarCollapsed ? 'justify-center px-2' : 'gap-2.5 px-3'
+            } py-2 text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-white rounded-md transition-colors cursor-pointer`}
           >
-            <LogOut className="w-4 h-4" />
-            <span>Sign Out</span>
+            <LogOut className="w-4 h-4 shrink-0" />
+            {!sidebarCollapsed && <span>Sign Out</span>}
           </button>
         </div>
       </aside>
@@ -238,7 +285,7 @@ export default function App() {
       {/* Mobile Drawer */}
       {mobileMenuOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
-          <div className="w-64 bg-slate-900 text-slate-200 flex flex-col h-full">
+          <div className="w-64 bg-[#0F172A] text-slate-200 flex flex-col h-full">
             <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
               <span className="text-base font-bold text-white">VendorPulse</span>
               <button
@@ -261,8 +308,8 @@ export default function App() {
                       setActiveTab(item.id);
                       setMobileMenuOpen(false);
                     }}
-                    className={`w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium rounded-lg ${
-                      active ? 'bg-teal-600 text-white' : 'text-slate-300 hover:bg-slate-800'
+                    className={`w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium rounded-md ${
+                      active ? 'bg-[#1D4ED8] text-white' : 'text-slate-300 hover:bg-slate-800'
                     }`}
                   >
                     <Icon className="w-4 h-4" />
@@ -275,7 +322,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleLogout}
-                className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800 rounded-lg"
+                className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800 rounded-md"
               >
                 <LogOut className="w-4 h-4" />
                 <span>Sign Out</span>
@@ -288,20 +335,22 @@ export default function App() {
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="bg-white border-b border-slate-200 px-6 py-3.5 flex items-center justify-between gap-4">
+        <header className="bg-white border-b border-[#E2E8F0] px-6 py-3.5 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden p-1.5 text-slate-600 hover:bg-slate-100 rounded-lg"
+              className="lg:hidden p-1.5 text-[#64748B] hover:bg-slate-100 rounded-md"
               aria-label="Open navigation"
             >
               <Menu className="w-5 h-5" />
             </button>
-            <div className="text-sm text-slate-500 truncate">
-              <span>{auth.user.role === 'company' ? 'Company' : 'Vendor'}</span>
+            <div className="text-sm text-[#64748B] truncate">
+              <span className="font-mono text-xs uppercase tracking-wide">
+                {auth.user.role === 'company' ? 'Company' : 'Vendor'}
+              </span>
               <span className="mx-2">/</span>
-              <span className="font-semibold text-slate-900">{activeNav.label}</span>
+              <span className="font-semibold text-[#0F172A]">{activeNav.label}</span>
             </div>
           </div>
 
@@ -310,7 +359,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setActiveTab('settings')}
-                className="hidden sm:inline-block text-xs text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-md hover:bg-amber-100 cursor-pointer whitespace-nowrap"
+                className="hidden sm:inline-block text-xs font-medium text-[#D97706] bg-amber-50 border border-amber-200 px-2.5 py-1 rounded hover:bg-amber-100 cursor-pointer whitespace-nowrap"
               >
                 SMTP Not Configured
               </button>
@@ -319,12 +368,12 @@ export default function App() {
             <button
               type="button"
               onClick={() => setActiveTab('notifications')}
-              className="relative p-2 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg cursor-pointer"
+              className="relative p-2 text-[#64748B] hover:text-[#0F172A] hover:bg-slate-100 rounded-md cursor-pointer"
               aria-label="Notifications"
             >
               <Bell className="w-4 h-4" />
               {unreadCount > 0 && (
-                <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 bg-red-600 text-white text-[10px] font-mono font-bold rounded-full flex items-center justify-center">
+                <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 bg-[#DC2626] text-white text-[10px] font-mono font-bold rounded-full flex items-center justify-center">
                   {unreadCount}
                 </span>
               )}
@@ -335,8 +384,8 @@ export default function App() {
               onClick={() => setActiveTab('settings')}
               className="text-right cursor-pointer hidden sm:block"
             >
-              <p className="text-xs font-semibold text-slate-900">{auth.user.full_name}</p>
-              <p className="text-[11px] text-slate-500">{auth.user.email}</p>
+              <p className="text-xs font-semibold text-[#0F172A]">{auth.user.full_name}</p>
+              <p className="text-[11px] font-mono text-[#64748B]">{auth.user.email}</p>
             </button>
           </div>
         </header>
@@ -364,8 +413,10 @@ export default function App() {
           )}
           {activeTab === 'reviews' && <ReviewsModule role={auth.user.role} />}
           {activeTab === 'risk' && <RiskAssessmentModule role={auth.user.role} />}
+          {activeTab === 'corrective' && <CorrectiveActionsModule role={auth.user.role} />}
           {activeTab === 'compliance' && <ComplianceModule role={auth.user.role} />}
           {activeTab === 'incidents' && <IncidentsModule role={auth.user.role} />}
+          {activeTab === 'audit_logs' && <AuditLogsModule role={auth.user.role} />}
           {activeTab === 'notifications' && (
             <NotificationsModule
               onNavigate={setActiveTab}
@@ -376,6 +427,7 @@ export default function App() {
             <ProfileSettingsModule
               auth={auth}
               onUpdated={(updated) => setAuth((prev) => (prev ? { ...prev, ...updated } : updated))}
+              onForceSignedOut={forceReturnToSignIn}
             />
           )}
         </main>

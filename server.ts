@@ -2,13 +2,16 @@ import 'dotenv/config';
 import express from 'express';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
+import { ensureProductionSecurityConfig } from './server/auth.ts';
 import { initDatabase } from './server/db.ts';
 import { createApiRouter, runAutomatedExpiryChecks } from './server/routes.ts';
-import { seedDemoDataIfEmpty } from './server/seed.ts';
+import { seedDemoDataIfEmpty, seedUpgradeDemoDataIfMissing } from './server/seed.ts';
 
 async function startServer() {
+  ensureProductionSecurityConfig();
   initDatabase();
   seedDemoDataIfEmpty();
+  seedUpgradeDemoDataIfMissing();
   await runAutomatedExpiryChecks();
 
   const app = express();

@@ -3,19 +3,31 @@ import fs from 'fs';
 import path from 'path';
 import express from 'express';
 import multer from 'multer';
-import db from './db.ts';
+import { extractRequestNetworkMeta, recordAuditLog } from './audit.ts';
 import {
   type AuthenticatedRequest,
   clearSessionCookie,
-  extractRequestToken,
+  createPersistedSession,
   requireAuth,
   requireRole,
-  setSessionCookie,
-  signSessionToken,
-  verifySessionToken,
+  revokeAllUserSessions,
+  revokeSessionByHash,
+  validateActiveSessionFromRequest,
 } from './auth.ts';
+import db from './db.ts';
 import { getEmailConfigStatus, sendVendorPulseEmail } from './emailService.ts';
-import { recalculateVendorRisk, syncOverdueProjects } from './riskEngine.ts';
+import {
+  recalculateVendorRisk,
+  simulateVendorRisk,
+  syncOverdueCorrectiveActions,
+  syncOverdueProjects,
+} from './riskEngine.ts';
+import {
+  checkAuthRateLimit,
+  recordAuthAttemptFailure,
+  resetAuthRateLimit,
+  validatePasswordStrength,
+} from './security.ts';
 import { hashPassword, verifyPassword } from './seed.ts';
 
 const uploadsDir = path.resolve(process.cwd(), 'uploads');
@@ -40,7 +52,7 @@ const upload = multer({
       cb(null, `${crypto.randomUUID()}${ext}`);
     },
   }),
-  limits: { fileSize: 8 * 1024 * 1024 }, // 8MB max
+  limits: { fileSize: 8 * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
     if (allowedMimeTypes.has(file.mimetype)) {
       cb(null, true);
@@ -110,15 +122,14 @@ export async function runAutomatedExpiryChecks(): Promise<void> {
   const in14Days = new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10);
 
   syncOverdueProjects();
+  syncOverdueCorrectiveActions();
 
-  // Expire past contracts
   db.prepare(`
     UPDATE contracts
     SET status = 'Expired'
     WHERE end_date < ? AND status IN ('Active', 'Expiring Soon')
   `).run(today);
 
-  // Flag contracts expiring within 7 days
   const expiringContracts = db.prepare(`
     SELECT c.id, c.contract_code, c.title, c.end_date, c.expiry_notified,
            comp.user_id AS company_user_id, comp.company_name,
@@ -166,7 +177,6 @@ export async function runAutomatedExpiryChecks(): Promise<void> {
     }
   }
 
-  // Flag compliance docs expiring within 14 days
   const expiringDocs = db.prepare(`
     SELECT cd.id, cd.document_name, cd.expiry_date, cd.expiry_notified, v.user_id AS vendor_user_id, v.id AS vendor_id
     FROM compliance_documents cd
@@ -194,7 +204,9 @@ export async function runAutomatedExpiryChecks(): Promise<void> {
       emailHeadline: `${doc.document_name} requires attention`,
       emailBody: `Your compliance document "${doc.document_name}" ${isExpired ? 'expired on' : 'will expire on'} ${doc.expiry_date}. Upload a renewed document to prevent risk score penalties.`,
     });
-    recalculateVendorRisk(doc.vendor_id);
+    recalculateVendorRisk(doc.vendor_id, {
+      triggerEvent: isExpired ? `Compliance Expired: ${doc.document_name}` : `Compliance Expiring Soon: ${doc.document_name}`,
+    });
   }
 }
 
@@ -229,6 +241,10 @@ function buildUserContext(userId: number) {
   };
 }
 
+function getActorCompanyId(authUser: NonNullable<AuthenticatedRequest['authUser']>): number | null {
+  return authUser.company_id ?? null;
+}
+
 export function createApiRouter(): express.Router {
   const router = express.Router();
 
@@ -240,9 +256,18 @@ export function createApiRouter(): express.Router {
     res.json(getEmailConfigStatus());
   });
 
-  // ==================== AUTH ROUTES ====================
+  // ==================== AUTH ROUTES (WITH RATE LIMITING, PASSWORD POLICY, SESSIONS & AUDIT LOGS) ====================
   router.post('/auth/register', async (req, res) => {
     try {
+      const rateCheck = checkAuthRateLimit('register', req);
+      if (!rateCheck.allowed) {
+        res.status(429).json({
+          error: `Too many registration attempts. Please try again in ${Math.ceil(rateCheck.retryAfterSeconds / 60)} minute(s).`,
+          retryAfterSeconds: rateCheck.retryAfterSeconds,
+        });
+        return;
+      }
+
       const {
         email,
         password,
@@ -261,11 +286,16 @@ export function createApiRouter(): express.Router {
       const cleanPassword = String(password || '');
 
       if (!isValidEmail(cleanEmail)) {
+        recordAuthAttemptFailure('register', req, cleanEmail);
         res.status(400).json({ error: 'Please provide a valid email address.' });
         return;
       }
-      if (cleanPassword.length < 8) {
-        res.status(400).json({ error: 'Password must be at least 8 characters long.' });
+      const pwCheck = validatePasswordStrength(cleanPassword);
+      if (!pwCheck.valid) {
+        recordAuthAttemptFailure('register', req, cleanEmail);
+        res.status(400).json({
+          error: `Password must include ${pwCheck.errors.join(', ')}.`,
+        });
         return;
       }
       if (role !== 'company' && role !== 'vendor') {
@@ -279,6 +309,7 @@ export function createApiRouter(): express.Router {
 
       const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(cleanEmail);
       if (existing) {
+        recordAuthAttemptFailure('register', req, cleanEmail);
         res.status(409).json({ error: 'An account with this email already exists.' });
         return;
       }
@@ -286,6 +317,7 @@ export function createApiRouter(): express.Router {
       const passwordHash = hashPassword(cleanPassword);
       const otp = generateOtp();
       const expiresAt = addMinutesIso(30);
+      const { ipAddress, userAgent } = extractRequestNetworkMeta(req);
 
       const tx = db.transaction(() => {
         const uRes = db.prepare(`
@@ -294,8 +326,11 @@ export function createApiRouter(): express.Router {
         `).run(cleanEmail, passwordHash, role, cleanName);
         const userId = Number(uRes.lastInsertRowid);
 
+        let companyId: number | null = null;
+        let vendorId: number | null = null;
+
         if (role === 'company') {
-          db.prepare(`
+          const cRes = db.prepare(`
             INSERT INTO companies (user_id, company_name, industry, phone, address, description, contact_email, is_demo)
             VALUES (?, ?, ?, ?, ?, ?, ?, 0)
           `).run(
@@ -307,6 +342,7 @@ export function createApiRouter(): express.Router {
             String(description || '').trim(),
             cleanEmail
           );
+          companyId = Number(cRes.lastInsertRowid);
         } else {
           const vRes = db.prepare(`
             INSERT INTO vendors (user_id, vendor_name, business_category, services_offered, contact_name, contact_email, phone, location, years_experience, description, is_demo)
@@ -323,7 +359,8 @@ export function createApiRouter(): express.Router {
             1,
             String(description || '').trim()
           );
-          recalculateVendorRisk(Number(vRes.lastInsertRowid));
+          vendorId = Number(vRes.lastInsertRowid);
+          recalculateVendorRisk(vendorId, { triggerEvent: 'New Vendor Account Registered' });
         }
 
         db.prepare(`
@@ -331,10 +368,25 @@ export function createApiRouter(): express.Router {
           VALUES (?, 'verify_email', ?, ?, ?)
         `).run(userId, otp, hashToken(otp), expiresAt);
 
+        recordAuditLog({
+          actorUserId: userId,
+          actorEmail: cleanEmail,
+          actorRole: role,
+          organizationCompanyId: companyId,
+          actionType: 'USER_REGISTERED',
+          entityType: 'user',
+          entityId: userId,
+          description: `New ${role} account registered for ${cleanOrg} (pending email OTP verification).`,
+          ipAddress,
+          userAgent,
+          metadata: { organizationName: cleanOrg, vendorId, companyId },
+        });
+
         return userId;
       });
 
       tx();
+      resetAuthRateLimit('register', req, cleanEmail);
 
       const emailRes = await sendVendorPulseEmail({
         to: cleanEmail,
@@ -362,6 +414,16 @@ export function createApiRouter(): express.Router {
   router.post('/auth/verify-email', (req, res) => {
     const cleanEmail = String(req.body?.email || '').trim().toLowerCase();
     const cleanOtp = String(req.body?.otp || '').trim();
+    const { ipAddress, userAgent } = extractRequestNetworkMeta(req);
+
+    const rateCheck = checkAuthRateLimit('verify_email', req, cleanEmail);
+    if (!rateCheck.allowed) {
+      res.status(429).json({
+        error: `Too many failed verification attempts. Account verification temporarily locked for ${Math.ceil(rateCheck.retryAfterSeconds / 60)} minute(s).`,
+        retryAfterSeconds: rateCheck.retryAfterSeconds,
+      });
+      return;
+    }
 
     if (!cleanEmail || !cleanOtp) {
       res.status(400).json({ error: 'Email and 6-digit verification code are required.' });
@@ -373,7 +435,17 @@ export function createApiRouter(): express.Router {
       | undefined;
 
     if (!user) {
-      res.status(404).json({ error: 'Account not found.' });
+      recordAuthAttemptFailure('verify_email', req, cleanEmail);
+      recordAuditLog({
+        actorEmail: cleanEmail,
+        actorRole: 'anonymous',
+        actionType: 'OTP_VERIFICATION_FAILED',
+        entityType: 'auth',
+        description: `Failed email verification attempt for unrecognized email ${cleanEmail}.`,
+        ipAddress,
+        userAgent,
+      });
+      res.status(400).json({ error: 'Invalid or expired verification code.' });
       return;
     }
 
@@ -384,21 +456,57 @@ export function createApiRouter(): express.Router {
       ORDER BY id DESC LIMIT 1
     `).get(user.id) as { id: number; token_hash: string; expires_at: string } | undefined;
 
-    if (!tokenRow || new Date(tokenRow.expires_at).getTime() < Date.now()) {
-      res.status(400).json({ error: 'Verification code is invalid or expired. Please request a new one.' });
+    if (!tokenRow || new Date(tokenRow.expires_at).getTime() < Date.now() || hashToken(cleanOtp) !== tokenRow.token_hash) {
+      const failRes = recordAuthAttemptFailure('verify_email', req, cleanEmail);
+      const comp = user.role === 'company' ? (db.prepare('SELECT id FROM companies WHERE user_id = ?').get(user.id) as { id: number } | undefined) : undefined;
+      recordAuditLog({
+        actorUserId: user.id,
+        actorEmail: cleanEmail,
+        actorRole: user.role,
+        organizationCompanyId: comp?.id ?? null,
+        actionType: 'OTP_VERIFICATION_FAILED',
+        entityType: 'auth',
+        entityId: user.id,
+        description: `Failed email OTP verification attempt (${failRes.locked ? '15-minute lockout triggered' : 'invalid or expired code'}).`,
+        ipAddress,
+        userAgent,
+      });
+      if (failRes.locked) {
+        res.status(429).json({
+          error: 'Too many failed verification attempts. Locked for 15 minutes.',
+          retryAfterSeconds: failRes.retryAfterSeconds,
+        });
+        return;
+      }
+      res.status(400).json({ error: 'Invalid or expired verification code.' });
       return;
     }
 
-    if (hashToken(cleanOtp) !== tokenRow.token_hash) {
-      res.status(400).json({ error: 'Incorrect verification code.' });
-      return;
-    }
+    const comp = user.role === 'company' ? (db.prepare('SELECT id FROM companies WHERE user_id = ?').get(user.id) as { id: number } | undefined) : undefined;
+    let sessionToken = '';
 
-    db.prepare(`UPDATE auth_tokens SET used = 1 WHERE id = ?`).run(tokenRow.id);
-    db.prepare(`UPDATE users SET email_verified = 1 WHERE id = ?`).run(user.id);
+    db.transaction(() => {
+      db.prepare(`UPDATE auth_tokens SET used = 1 WHERE id = ?`).run(tokenRow.id);
+      db.prepare(`UPDATE users SET email_verified = 1 WHERE id = ?`).run(user.id);
+      const sess = createPersistedSession(req, res, { id: user.id, role: user.role });
+      sessionToken = sess.token;
 
-    const sessionToken = signSessionToken({ userId: user.id, role: user.role });
-    setSessionCookie(req, res, sessionToken);
+      recordAuditLog({
+        actorUserId: user.id,
+        actorEmail: cleanEmail,
+        actorRole: user.role,
+        organizationCompanyId: comp?.id ?? null,
+        actionType: 'EMAIL_VERIFIED',
+        entityType: 'user',
+        entityId: user.id,
+        description: `Account email verified via OTP and initial session created.`,
+        ipAddress,
+        userAgent,
+        sessionRef: sess.sessionRef,
+      });
+    })();
+
+    resetAuthRateLimit('verify_email', req, cleanEmail);
 
     res.json({
       message: 'Email verified successfully.',
@@ -409,6 +517,16 @@ export function createApiRouter(): express.Router {
 
   router.post('/auth/resend-verification', async (req, res) => {
     const cleanEmail = String(req.body?.email || '').trim().toLowerCase();
+    const rateCheck = checkAuthRateLimit('resend_verification', req, cleanEmail);
+    if (!rateCheck.allowed) {
+      res.status(429).json({
+        error: `Too many resend attempts. Please wait ${Math.ceil(rateCheck.retryAfterSeconds / 60)} minute(s).`,
+        retryAfterSeconds: rateCheck.retryAfterSeconds,
+      });
+      return;
+    }
+    recordAuthAttemptFailure('resend_verification', req, cleanEmail);
+
     const user = db.prepare('SELECT id, full_name, role, email_verified FROM users WHERE email = ?').get(cleanEmail) as
       | { id: number; full_name: string; role: string; email_verified: number }
       | undefined;
@@ -448,6 +566,25 @@ export function createApiRouter(): express.Router {
   router.post('/auth/login', async (req, res) => {
     const cleanEmail = String(req.body?.email || '').trim().toLowerCase();
     const cleanPassword = String(req.body?.password || '');
+    const { ipAddress, userAgent } = extractRequestNetworkMeta(req);
+
+    const rateCheck = checkAuthRateLimit('login', req, cleanEmail);
+    if (!rateCheck.allowed) {
+      recordAuditLog({
+        actorEmail: cleanEmail,
+        actorRole: 'anonymous',
+        actionType: 'LOGIN_RATE_LIMITED',
+        entityType: 'auth',
+        description: `Blocked login attempt during 15-minute rate-limit lockout for ${cleanEmail || 'unknown email'}.`,
+        ipAddress,
+        userAgent,
+      });
+      res.status(429).json({
+        error: `Too many failed login attempts. Try again in ${Math.ceil(rateCheck.retryAfterSeconds / 60)} minute(s).`,
+        retryAfterSeconds: rateCheck.retryAfterSeconds,
+      });
+      return;
+    }
 
     if (!cleanEmail || !cleanPassword) {
       res.status(400).json({ error: 'Email and password are required.' });
@@ -459,6 +596,30 @@ export function createApiRouter(): express.Router {
       | undefined;
 
     if (!user || !verifyPassword(cleanPassword, user.password_hash)) {
+      const failRes = recordAuthAttemptFailure('login', req, cleanEmail);
+      const comp =
+        user?.role === 'company'
+          ? (db.prepare('SELECT id FROM companies WHERE user_id = ?').get(user.id) as { id: number } | undefined)
+          : undefined;
+      recordAuditLog({
+        actorUserId: user?.id ?? null,
+        actorEmail: cleanEmail,
+        actorRole: user?.role ?? 'anonymous',
+        organizationCompanyId: comp?.id ?? null,
+        actionType: 'LOGIN_FAILED',
+        entityType: 'auth',
+        entityId: user?.id ?? '',
+        description: `Failed login attempt for ${cleanEmail}${failRes.locked ? ' (15-minute lockout applied)' : ''}.`,
+        ipAddress,
+        userAgent,
+      });
+      if (failRes.locked) {
+        res.status(429).json({
+          error: 'Maximum failed login attempts reached. Account sign-in from this client is locked for 15 minutes.',
+          retryAfterSeconds: failRes.retryAfterSeconds,
+        });
+        return;
+      }
       res.status(401).json({ error: 'Invalid email or password.' });
       return;
     }
@@ -473,26 +634,59 @@ export function createApiRouter(): express.Router {
       return;
     }
 
+    resetAuthRateLimit('login', req, cleanEmail);
     await runAutomatedExpiryChecks();
 
-    const token = signSessionToken({ userId: user.id, role: user.role });
-    setSessionCookie(req, res, token);
+    const comp =
+      user.role === 'company'
+        ? (db.prepare('SELECT id FROM companies WHERE user_id = ?').get(user.id) as { id: number } | undefined)
+        : undefined;
+
+    let sessionToken = '';
+    db.transaction(() => {
+      const sess = createPersistedSession(req, res, { id: user.id, role: user.role });
+      sessionToken = sess.token;
+      recordAuditLog({
+        actorUserId: user.id,
+        actorEmail: user.email,
+        actorRole: user.role,
+        organizationCompanyId: comp?.id ?? null,
+        actionType: 'LOGIN_SUCCESS',
+        entityType: 'session',
+        entityId: sess.sessionRef,
+        description: `User signed in successfully.`,
+        ipAddress,
+        userAgent,
+        sessionRef: sess.sessionRef,
+      });
+    })();
 
     res.json({
-      token,
+      token: sessionToken,
       ...buildUserContext(user.id),
     });
   });
 
   router.post('/auth/forgot-password', async (req, res) => {
     const cleanEmail = String(req.body?.email || '').trim().toLowerCase();
+    const rateCheck = checkAuthRateLimit('forgot_password', req, cleanEmail);
+    if (!rateCheck.allowed) {
+      res.status(429).json({
+        error: `Too many password reset requests. Please wait ${Math.ceil(rateCheck.retryAfterSeconds / 60)} minute(s).`,
+        retryAfterSeconds: rateCheck.retryAfterSeconds,
+      });
+      return;
+    }
+
     if (!isValidEmail(cleanEmail)) {
       res.status(400).json({ error: 'Please enter a valid email address.' });
       return;
     }
 
-    const user = db.prepare('SELECT id, full_name FROM users WHERE email = ?').get(cleanEmail) as
-      | { id: number; full_name: string }
+    recordAuthAttemptFailure('forgot_password', req, cleanEmail);
+
+    const user = db.prepare('SELECT id, full_name, role FROM users WHERE email = ?').get(cleanEmail) as
+      | { id: number; full_name: string; role: 'company' | 'vendor' }
       | undefined;
 
     if (!user) {
@@ -509,6 +703,21 @@ export function createApiRouter(): express.Router {
       INSERT INTO auth_tokens (user_id, token_type, otp_code, token_hash, expires_at)
       VALUES (?, 'reset_password', ?, ?, ?)
     `).run(user.id, otp, hashToken(otp), addMinutesIso(15));
+
+    const { ipAddress, userAgent } = extractRequestNetworkMeta(req);
+    const comp = user.role === 'company' ? (db.prepare('SELECT id FROM companies WHERE user_id = ?').get(user.id) as { id: number } | undefined) : undefined;
+    recordAuditLog({
+      actorUserId: user.id,
+      actorEmail: cleanEmail,
+      actorRole: user.role,
+      organizationCompanyId: comp?.id ?? null,
+      actionType: 'PASSWORD_RESET_REQUESTED',
+      entityType: 'user',
+      entityId: user.id,
+      description: `Password reset OTP requested for ${cleanEmail}.`,
+      ipAddress,
+      userAgent,
+    });
 
     const emailRes = await sendVendorPulseEmail({
       to: cleanEmail,
@@ -532,15 +741,36 @@ export function createApiRouter(): express.Router {
     const cleanEmail = String(req.body?.email || '').trim().toLowerCase();
     const cleanOtp = String(req.body?.otp || '').trim();
     const newPassword = String(req.body?.newPassword || '');
+    const { ipAddress, userAgent } = extractRequestNetworkMeta(req);
 
-    if (!cleanEmail || !cleanOtp || newPassword.length < 8) {
-      res.status(400).json({ error: 'Valid email, reset code, and a new password (min 8 chars) are required.' });
+    const rateCheck = checkAuthRateLimit('reset_password', req, cleanEmail);
+    if (!rateCheck.allowed) {
+      res.status(429).json({
+        error: `Too many failed password reset attempts. Please wait ${Math.ceil(rateCheck.retryAfterSeconds / 60)} minute(s).`,
+        retryAfterSeconds: rateCheck.retryAfterSeconds,
+      });
       return;
     }
 
-    const user = db.prepare('SELECT id FROM users WHERE email = ?').get(cleanEmail) as { id: number } | undefined;
+    if (!cleanEmail || !cleanOtp) {
+      res.status(400).json({ error: 'Email and 6-digit reset code are required.' });
+      return;
+    }
+
+    const pwCheck = validatePasswordStrength(newPassword);
+    if (!pwCheck.valid) {
+      res.status(400).json({
+        error: `New password must include ${pwCheck.errors.join(', ')}.`,
+      });
+      return;
+    }
+
+    const user = db.prepare('SELECT id, role FROM users WHERE email = ?').get(cleanEmail) as
+      | { id: number; role: 'company' | 'vendor' }
+      | undefined;
     if (!user) {
-      res.status(400).json({ error: 'Invalid reset request.' });
+      recordAuthAttemptFailure('reset_password', req, cleanEmail);
+      res.status(400).json({ error: 'Invalid or expired reset code.' });
       return;
     }
 
@@ -551,44 +781,254 @@ export function createApiRouter(): express.Router {
       ORDER BY id DESC LIMIT 1
     `).get(user.id) as { id: number; token_hash: string; expires_at: string } | undefined;
 
-    if (!tokenRow || new Date(tokenRow.expires_at).getTime() < Date.now()) {
-      res.status(400).json({ error: 'Reset code is invalid or has expired.' });
+    if (!tokenRow || new Date(tokenRow.expires_at).getTime() < Date.now() || hashToken(cleanOtp) !== tokenRow.token_hash) {
+      const failRes = recordAuthAttemptFailure('reset_password', req, cleanEmail);
+      res.status(failRes.locked ? 429 : 400).json({
+        error: failRes.locked
+          ? 'Too many failed reset attempts. Locked for 15 minutes.'
+          : 'Reset code is invalid or has expired.',
+        retryAfterSeconds: failRes.retryAfterSeconds || undefined,
+      });
       return;
     }
 
-    if (hashToken(cleanOtp) !== tokenRow.token_hash) {
-      res.status(400).json({ error: 'Incorrect reset code.' });
+    const comp = user.role === 'company' ? (db.prepare('SELECT id FROM companies WHERE user_id = ?').get(user.id) as { id: number } | undefined) : undefined;
+
+    db.transaction(() => {
+      db.prepare(`UPDATE auth_tokens SET used = 1 WHERE id = ?`).run(tokenRow.id);
+      db.prepare(`UPDATE users SET password_hash = ? WHERE id = ?`).run(hashPassword(newPassword), user.id);
+      const revokedCount = revokeAllUserSessions(user.id, 'password_reset');
+
+      recordAuditLog({
+        actorUserId: user.id,
+        actorEmail: cleanEmail,
+        actorRole: user.role,
+        organizationCompanyId: comp?.id ?? null,
+        actionType: 'PASSWORD_RESET_COMPLETED',
+        entityType: 'user',
+        entityId: user.id,
+        description: `Password reset via OTP and ${revokedCount} active session(s) revoked.`,
+        ipAddress,
+        userAgent,
+      });
+    })();
+
+    resetAuthRateLimit('reset_password', req, cleanEmail);
+    res.json({ message: 'Password updated successfully. All active sessions have been signed out.' });
+  });
+
+  router.post('/auth/change-password', requireAuth, (req: AuthenticatedRequest, res) => {
+    const { currentPassword, newPassword } = req.body || {};
+    const authUser = req.authUser!;
+    const { ipAddress, userAgent } = extractRequestNetworkMeta(req);
+
+    if (!currentPassword || !newPassword) {
+      res.status(400).json({ error: 'Current password and new password are required.' });
       return;
     }
 
-    db.prepare(`UPDATE auth_tokens SET used = 1 WHERE id = ?`).run(tokenRow.id);
-    db.prepare(`UPDATE users SET password_hash = ? WHERE id = ?`).run(hashPassword(newPassword), user.id);
+    const pwCheck = validatePasswordStrength(String(newPassword));
+    if (!pwCheck.valid) {
+      res.status(400).json({
+        error: `New password must include ${pwCheck.errors.join(', ')}.`,
+      });
+      return;
+    }
 
-    res.json({ message: 'Password updated successfully. You can now log in.' });
+    const userRow = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(authUser.id) as { password_hash: string };
+    if (!verifyPassword(String(currentPassword), userRow.password_hash)) {
+      recordAuditLog({
+        actorUserId: authUser.id,
+        actorEmail: authUser.email,
+        actorRole: authUser.role,
+        organizationCompanyId: getActorCompanyId(authUser),
+        actionType: 'PASSWORD_CHANGE_FAILED',
+        entityType: 'user',
+        entityId: authUser.id,
+        description: `Password change rejected due to incorrect current password.`,
+        ipAddress,
+        userAgent,
+        sessionRef: authUser.session_ref,
+      });
+      res.status(401).json({ error: 'Current password is incorrect.' });
+      return;
+    }
+
+    let freshToken = '';
+    db.transaction(() => {
+      db.prepare(`UPDATE users SET password_hash = ? WHERE id = ?`).run(hashPassword(String(newPassword)), authUser.id);
+      const revokedCount = revokeAllUserSessions(authUser.id, 'password_changed');
+      const freshSess = createPersistedSession(req, res, { id: authUser.id, role: authUser.role });
+      freshToken = freshSess.token;
+
+      recordAuditLog({
+        actorUserId: authUser.id,
+        actorEmail: authUser.email,
+        actorRole: authUser.role,
+        organizationCompanyId: getActorCompanyId(authUser),
+        actionType: 'PASSWORD_CHANGED',
+        entityType: 'user',
+        entityId: authUser.id,
+        description: `Password changed; ${revokedCount} prior session(s) invalidated and fresh session issued.`,
+        ipAddress,
+        userAgent,
+        sessionRef: freshSess.sessionRef,
+      });
+    })();
+
+    res.json({
+      message: 'Password changed successfully. All other active sessions have been revoked.',
+      token: freshToken,
+    });
   });
 
   router.post('/auth/logout', (req, res) => {
+    const { user } = validateActiveSessionFromRequest(req);
+    const { ipAddress, userAgent } = extractRequestNetworkMeta(req);
+    if (user) {
+      db.transaction(() => {
+        revokeSessionByHash(user.session_id_hash, 'logout');
+        recordAuditLog({
+          actorUserId: user.id,
+          actorEmail: user.email,
+          actorRole: user.role,
+          organizationCompanyId: user.company_id,
+          actionType: 'LOGOUT',
+          entityType: 'session',
+          entityId: user.session_ref,
+          description: `User logged out of current session.`,
+          ipAddress,
+          userAgent,
+          sessionRef: user.session_ref,
+        });
+      })();
+    }
     clearSessionCookie(req, res);
     res.json({ message: 'Logged out.' });
   });
 
+  router.post('/auth/logout-all', requireAuth, (req: AuthenticatedRequest, res) => {
+    const authUser = req.authUser!;
+    const { ipAddress, userAgent } = extractRequestNetworkMeta(req);
+    let revokedCount = 0;
+
+    db.transaction(() => {
+      revokedCount = revokeAllUserSessions(authUser.id, 'logout_all_sessions');
+      recordAuditLog({
+        actorUserId: authUser.id,
+        actorEmail: authUser.email,
+        actorRole: authUser.role,
+        organizationCompanyId: getActorCompanyId(authUser),
+        actionType: 'LOGOUT_ALL_SESSIONS',
+        entityType: 'session',
+        entityId: authUser.id,
+        description: `User terminated all active sessions (${revokedCount} session(s) revoked).`,
+        ipAddress,
+        userAgent,
+        sessionRef: authUser.session_ref,
+      });
+    })();
+
+    clearSessionCookie(req, res);
+    res.json({ message: `Signed out of all ${revokedCount} active session(s).`, revokedCount });
+  });
+
+  router.get('/auth/sessions', requireAuth, (req: AuthenticatedRequest, res) => {
+    const authUser = req.authUser!;
+    const sessions = db.prepare(`
+      SELECT substr(session_id_hash, 1, 12) AS session_ref,
+             session_id_hash,
+             ip_address,
+             user_agent,
+             created_at,
+             last_seen_at,
+             expires_at,
+             revoked,
+             revoked_reason
+      FROM auth_sessions
+      WHERE user_id = ?
+      ORDER BY id DESC
+      LIMIT 15
+    `).all(authUser.id) as Array<Record<string, unknown>>;
+
+    const formatted = sessions.map((s) => ({
+      session_ref: s.session_ref,
+      ip_address: s.ip_address,
+      user_agent: s.user_agent,
+      created_at: s.created_at,
+      last_seen_at: s.last_seen_at,
+      expires_at: s.expires_at,
+      revoked: s.revoked,
+      revoked_reason: s.revoked_reason,
+      is_current: s.session_id_hash === authUser.session_id_hash,
+    }));
+
+    const recentSecurityEvents = db.prepare(`
+      SELECT id, action_type, entity_type, description, ip_address, session_ref, created_at
+      FROM audit_logs
+      WHERE actor_user_id = ?
+      ORDER BY id DESC
+      LIMIT 10
+    `).all(authUser.id);
+
+    res.json({
+      currentSessionRef: authUser.session_ref,
+      activeCount: formatted.filter((s) => !s.revoked && new Date(String(s.expires_at)).getTime() > Date.now()).length,
+      sessions: formatted,
+      recentSecurityEvents,
+    });
+  });
+
+  router.post('/auth/sessions/:sessionRef/revoke', requireAuth, (req: AuthenticatedRequest, res) => {
+    const authUser = req.authUser!;
+    const targetPrefix = String(req.params.sessionRef || '').trim();
+    const { ipAddress, userAgent } = extractRequestNetworkMeta(req);
+
+    const row = db.prepare(`
+      SELECT id, session_id_hash
+      FROM auth_sessions
+      WHERE user_id = ? AND substr(session_id_hash, 1, 12) = ? AND revoked = 0
+    `).get(authUser.id, targetPrefix) as { id: number; session_id_hash: string } | undefined;
+
+    if (!row) {
+      res.status(404).json({ error: 'Active session not found.' });
+      return;
+    }
+
+    db.transaction(() => {
+      revokeSessionByHash(row.session_id_hash, 'manual_revocation');
+      recordAuditLog({
+        actorUserId: authUser.id,
+        actorEmail: authUser.email,
+        actorRole: authUser.role,
+        organizationCompanyId: getActorCompanyId(authUser),
+        actionType: 'SESSION_REVOKED',
+        entityType: 'session',
+        entityId: targetPrefix,
+        description: `Manually revoked session ${targetPrefix}.`,
+        ipAddress,
+        userAgent,
+        sessionRef: authUser.session_ref,
+      });
+    })();
+
+    const revokedCurrent = row.session_id_hash === authUser.session_id_hash;
+    if (revokedCurrent) clearSessionCookie(req, res);
+    res.json({ message: 'Session revoked.', revokedCurrent });
+  });
+
   router.get('/auth/me', (req, res) => {
-    const { token } = extractRequestToken(req);
-    if (!token) {
-      res.status(401).json({ error: 'Not authenticated.' });
+    const { user, error } = validateActiveSessionFromRequest(req);
+    if (!user) {
+      res.status(401).json({ error: error || 'Not authenticated.' });
       return;
     }
-    const payload = verifySessionToken(token);
-    if (!payload) {
-      res.status(401).json({ error: 'Session expired.' });
+    const ctx = buildUserContext(user.id);
+    if (!ctx) {
+      res.status(401).json({ error: 'Account unavailable.' });
       return;
     }
-    const ctx = buildUserContext(payload.userId);
-    if (!ctx || !ctx.user.email_verified) {
-      res.status(401).json({ error: 'Account unavailable or unverified.' });
-      return;
-    }
-    res.json({ token, ...ctx });
+    res.json({ ...ctx, sessionRef: user.session_ref });
   });
 
   // ==================== PROFILE UPDATES ====================
@@ -598,23 +1038,42 @@ export function createApiRouter(): express.Router {
       res.status(400).json({ error: 'Company name is required.' });
       return;
     }
-    db.prepare(`
-      UPDATE companies
-      SET company_name = ?, industry = ?, website = ?, phone = ?, address = ?, description = ?
-      WHERE id = ?
-    `).run(
-      String(company_name).trim(),
-      String(industry || 'Enterprise Operations').trim(),
-      String(website || '').trim(),
-      String(phone || '').trim(),
-      String(address || '').trim(),
-      String(description || '').trim(),
-      req.authUser!.company_id
-    );
-    if (String(full_name || '').trim()) {
-      db.prepare(`UPDATE users SET full_name = ? WHERE id = ?`).run(String(full_name).trim(), req.authUser!.id);
-    }
-    res.json(buildUserContext(req.authUser!.id));
+    const authUser = req.authUser!;
+    const { ipAddress, userAgent } = extractRequestNetworkMeta(req);
+
+    db.transaction(() => {
+      db.prepare(`
+        UPDATE companies
+        SET company_name = ?, industry = ?, website = ?, phone = ?, address = ?, description = ?
+        WHERE id = ?
+      `).run(
+        String(company_name).trim(),
+        String(industry || 'Enterprise Operations').trim(),
+        String(website || '').trim(),
+        String(phone || '').trim(),
+        String(address || '').trim(),
+        String(description || '').trim(),
+        authUser.company_id
+      );
+      if (String(full_name || '').trim()) {
+        db.prepare(`UPDATE users SET full_name = ? WHERE id = ?`).run(String(full_name).trim(), authUser.id);
+      }
+      recordAuditLog({
+        actorUserId: authUser.id,
+        actorEmail: authUser.email,
+        actorRole: authUser.role,
+        organizationCompanyId: authUser.company_id,
+        actionType: 'COMPANY_PROFILE_UPDATED',
+        entityType: 'company',
+        entityId: authUser.company_id,
+        description: `Updated company profile for ${String(company_name).trim()}.`,
+        ipAddress,
+        userAgent,
+        sessionRef: authUser.session_ref,
+      });
+    })();
+
+    res.json(buildUserContext(authUser.id));
   });
 
   router.put('/profile/vendor', requireAuth, requireRole('vendor'), (req: AuthenticatedRequest, res) => {
@@ -632,26 +1091,45 @@ export function createApiRouter(): express.Router {
       res.status(400).json({ error: 'Vendor name is required.' });
       return;
     }
-    db.prepare(`
-      UPDATE vendors
-      SET vendor_name = ?, business_category = ?, services_offered = ?, contact_name = ?,
-          phone = ?, location = ?, years_experience = ?, description = ?
-      WHERE id = ?
-    `).run(
-      String(vendor_name).trim(),
-      String(business_category || 'Consulting').trim(),
-      String(services_offered || '').trim(),
-      String(contact_name || req.authUser!.full_name).trim(),
-      String(phone || '').trim(),
-      String(location || '').trim(),
-      Math.max(0, Number(years_experience || 1)),
-      String(description || '').trim(),
-      req.authUser!.vendor_id
-    );
-    if (String(contact_name || '').trim()) {
-      db.prepare(`UPDATE users SET full_name = ? WHERE id = ?`).run(String(contact_name).trim(), req.authUser!.id);
-    }
-    res.json(buildUserContext(req.authUser!.id));
+    const authUser = req.authUser!;
+    const { ipAddress, userAgent } = extractRequestNetworkMeta(req);
+
+    db.transaction(() => {
+      db.prepare(`
+        UPDATE vendors
+        SET vendor_name = ?, business_category = ?, services_offered = ?, contact_name = ?,
+            phone = ?, location = ?, years_experience = ?, description = ?
+        WHERE id = ?
+      `).run(
+        String(vendor_name).trim(),
+        String(business_category || 'Consulting').trim(),
+        String(services_offered || '').trim(),
+        String(contact_name || authUser.full_name).trim(),
+        String(phone || '').trim(),
+        String(location || '').trim(),
+        Math.max(0, Number(years_experience || 1)),
+        String(description || '').trim(),
+        authUser.vendor_id
+      );
+      if (String(contact_name || '').trim()) {
+        db.prepare(`UPDATE users SET full_name = ? WHERE id = ?`).run(String(contact_name).trim(), authUser.id);
+      }
+      recordAuditLog({
+        actorUserId: authUser.id,
+        actorEmail: authUser.email,
+        actorRole: authUser.role,
+        actionType: 'VENDOR_PROFILE_UPDATED',
+        entityType: 'vendor',
+        entityId: authUser.vendor_id,
+        description: `Vendor updated own profile (${String(vendor_name).trim()}).`,
+        ipAddress,
+        userAgent,
+        sessionRef: authUser.session_ref,
+        metadata: { vendorId: authUser.vendor_id },
+      });
+    })();
+
+    res.json(buildUserContext(authUser.id));
   });
 
   // ==================== DASHBOARDS ====================
@@ -755,6 +1233,34 @@ export function createApiRouter(): express.Router {
       ORDER BY r.id DESC LIMIT 5
     `).all(companyId);
 
+    const recentIncidents = db.prepare(`
+      SELECT i.id, i.title, i.severity, i.status, i.incident_date, v.vendor_name
+      FROM incidents i
+      JOIN vendors v ON v.id = i.vendor_id
+      WHERE i.company_id = ?
+      ORDER BY i.id DESC LIMIT 5
+    `).all(companyId);
+
+    const correctiveActionSummary = db.prepare(`
+      SELECT
+        COUNT(*) AS total,
+        SUM(CASE WHEN status IN ('Pending', 'In Progress') THEN 1 ELSE 0 END) AS active,
+        SUM(CASE WHEN status = 'Submitted for Review' THEN 1 ELSE 0 END) AS submitted_for_review,
+        SUM(CASE WHEN status = 'Overdue' THEN 1 ELSE 0 END) AS overdue,
+        SUM(CASE WHEN status = 'Completed' THEN 1 ELSE 0 END) AS completed
+      FROM corrective_actions WHERE company_id = ?
+    `).get(companyId) as Record<string, number>;
+
+    const riskTrendSeries = db.prepare(`
+      SELECT substr(recorded_at, 1, 10) AS date,
+             ROUND(AVG(risk_score), 1) AS avg_score,
+             COUNT(*) AS events
+      FROM vendor_risk_history
+      GROUP BY substr(recorded_at, 1, 10)
+      ORDER BY date ASC
+      LIMIT 14
+    `).all();
+
     res.json({
       metrics: {
         totalVendors,
@@ -768,6 +1274,9 @@ export function createApiRouter(): express.Router {
         outstandingPayments,
         avgVendorRating: avgVendorRating?.avg_rating ? Number(avgVendorRating.avg_rating.toFixed(2)) : 0,
         totalVendorReviews: avgVendorRating?.review_count || 0,
+        openIncidents: (db.prepare(`SELECT COUNT(*) AS c FROM incidents WHERE company_id = ? AND status != 'Resolved'`).get(companyId) as { c: number }).c,
+        activeCorrectiveActions: (correctiveActionSummary?.active || 0) + (correctiveActionSummary?.submitted_for_review || 0) + (correctiveActionSummary?.overdue || 0),
+        overdueCorrectiveActions: correctiveActionSummary?.overdue || 0,
       },
       projectStatusChart: [
         { name: 'In Progress', value: projectStats?.in_progress || 0 },
@@ -786,6 +1295,9 @@ export function createApiRouter(): express.Router {
       topVendors,
       recentActivities,
       recentReviews,
+      recentIncidents,
+      correctiveActionSummary,
+      riskTrendSeries,
     });
   });
 
@@ -847,6 +1359,17 @@ export function createApiRouter(): express.Router {
 
     const risk = recalculateVendorRisk(vendorId);
 
+    const correctiveSummary = db.prepare(`
+      SELECT
+        COUNT(*) AS total,
+        SUM(CASE WHEN status = 'Pending' THEN 1 ELSE 0 END) AS pending,
+        SUM(CASE WHEN status = 'In Progress' THEN 1 ELSE 0 END) AS in_progress,
+        SUM(CASE WHEN status = 'Submitted for Review' THEN 1 ELSE 0 END) AS submitted,
+        SUM(CASE WHEN status = 'Completed' THEN 1 ELSE 0 END) AS completed,
+        SUM(CASE WHEN status = 'Overdue' THEN 1 ELSE 0 END) AS overdue
+      FROM corrective_actions WHERE vendor_id = ?
+    `).get(vendorId) as Record<string, number>;
+
     const upcomingExpirations = db.prepare(`
       SELECT c.*, comp.company_name
       FROM contracts c
@@ -866,6 +1389,13 @@ export function createApiRouter(): express.Router {
       JOIN projects p ON p.id = r.project_id
       WHERE r.vendor_id = ? AND r.reviewer_role = 'company'
       ORDER BY r.id DESC LIMIT 5
+    `).all(vendorId);
+
+    const riskTimeline = db.prepare(`
+      SELECT risk_score, risk_category, score_delta, trigger_event, recorded_at, is_demo
+      FROM vendor_risk_history
+      WHERE vendor_id = ?
+      ORDER BY id ASC LIMIT 12
     `).all(vendorId);
 
     res.json({
@@ -889,9 +1419,11 @@ export function createApiRouter(): express.Router {
       },
       risk,
       complianceSummary,
+      correctiveSummary,
       upcomingExpirations,
       recentNotifications,
       recentReviews,
+      riskTimeline,
       applicationBreakdown: [
         { name: 'Approved', value: appStats?.approved || 0 },
         { name: 'Pending', value: appStats?.pending || 0 },
@@ -988,7 +1520,12 @@ export function createApiRouter(): express.Router {
       WHERE p.vendor_id = ? ORDER BY p.id DESC
     `).all(id);
 
-    res.json({ vendor, reviews, compliance, projects });
+    const riskHistory = db.prepare(`
+      SELECT id, risk_score, risk_category, score_delta, trigger_event, explanation, recorded_at, is_demo
+      FROM vendor_risk_history WHERE vendor_id = ? ORDER BY id DESC LIMIT 15
+    `).all(id);
+
+    res.json({ vendor, reviews, compliance, projects, riskHistory });
   });
 
   router.post('/vendors', requireAuth, requireRole('company'), (req: AuthenticatedRequest, res) => {
@@ -997,77 +1534,139 @@ export function createApiRouter(): express.Router {
       res.status(400).json({ error: 'Vendor name and valid contact email are required.' });
       return;
     }
-    const result = db.prepare(`
-      INSERT INTO vendors (created_by_company_id, vendor_name, business_category, services_offered, contact_name, contact_email, phone, location, years_experience, description, is_demo)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
-    `).run(
-      req.authUser!.company_id,
-      String(vendor_name).trim(),
-      String(business_category || 'Consulting').trim(),
-      String(services_offered || '').trim(),
-      String(contact_name || vendor_name).trim(),
-      String(contact_email).trim().toLowerCase(),
-      String(phone || '').trim(),
-      String(location || '').trim(),
-      Math.max(0, Number(years_experience || 1)),
-      String(description || '').trim()
-    );
-    const vendorId = Number(result.lastInsertRowid);
-    recalculateVendorRisk(vendorId);
+    const authUser = req.authUser!;
+    const { ipAddress, userAgent } = extractRequestNetworkMeta(req);
+
+    let vendorId = 0;
+    db.transaction(() => {
+      const result = db.prepare(`
+        INSERT INTO vendors (created_by_company_id, vendor_name, business_category, services_offered, contact_name, contact_email, phone, location, years_experience, description, is_demo)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+      `).run(
+        authUser.company_id,
+        String(vendor_name).trim(),
+        String(business_category || 'Consulting').trim(),
+        String(services_offered || '').trim(),
+        String(contact_name || vendor_name).trim(),
+        String(contact_email).trim().toLowerCase(),
+        String(phone || '').trim(),
+        String(location || '').trim(),
+        Math.max(0, Number(years_experience || 1)),
+        String(description || '').trim()
+      );
+      vendorId = Number(result.lastInsertRowid);
+      recalculateVendorRisk(vendorId, { triggerEvent: 'Vendor Registered in Company Directory' });
+
+      recordAuditLog({
+        actorUserId: authUser.id,
+        actorEmail: authUser.email,
+        actorRole: authUser.role,
+        organizationCompanyId: authUser.company_id,
+        actionType: 'VENDOR_CREATED',
+        entityType: 'vendor',
+        entityId: vendorId,
+        description: `Company registered external vendor "${String(vendor_name).trim()}".`,
+        ipAddress,
+        userAgent,
+        sessionRef: authUser.session_ref,
+        metadata: { vendorId },
+      });
+    })();
+
     res.status(201).json({ id: vendorId, message: 'Vendor profile created.' });
   });
 
   router.put('/vendors/:id', requireAuth, (req: AuthenticatedRequest, res) => {
     const id = Number(req.params.id);
     const existing = db.prepare('SELECT * FROM vendors WHERE id = ?').get(id) as
-      | { id: number; user_id: number | null; created_by_company_id: number | null }
+      | { id: number; user_id: number | null; created_by_company_id: number | null; vendor_name: string }
       | undefined;
     if (!existing) {
       res.status(404).json({ error: 'Vendor not found.' });
       return;
     }
-    const isOwnerVendor = req.authUser!.role === 'vendor' && existing.user_id === req.authUser!.id;
-    const isCreatorCompany = req.authUser!.role === 'company' && existing.created_by_company_id === req.authUser!.company_id;
+    const authUser = req.authUser!;
+    const isOwnerVendor = authUser.role === 'vendor' && existing.user_id === authUser.id;
+    const isCreatorCompany = authUser.role === 'company' && existing.created_by_company_id === authUser.company_id;
     if (!isOwnerVendor && !isCreatorCompany) {
       res.status(403).json({ error: 'You do not have permission to edit this vendor profile.' });
       return;
     }
 
     const { vendor_name, business_category, services_offered, contact_name, contact_email, phone, location, years_experience, description } = req.body || {};
-    db.prepare(`
-      UPDATE vendors
-      SET vendor_name = ?, business_category = ?, services_offered = ?, contact_name = ?,
-          contact_email = ?, phone = ?, location = ?, years_experience = ?, description = ?
-      WHERE id = ?
-    `).run(
-      String(vendor_name || '').trim(),
-      String(business_category || 'Consulting').trim(),
-      String(services_offered || '').trim(),
-      String(contact_name || '').trim(),
-      String(contact_email || '').trim().toLowerCase(),
-      String(phone || '').trim(),
-      String(location || '').trim(),
-      Math.max(0, Number(years_experience || 1)),
-      String(description || '').trim(),
-      id
-    );
+    const { ipAddress, userAgent } = extractRequestNetworkMeta(req);
+
+    db.transaction(() => {
+      db.prepare(`
+        UPDATE vendors
+        SET vendor_name = ?, business_category = ?, services_offered = ?, contact_name = ?,
+            contact_email = ?, phone = ?, location = ?, years_experience = ?, description = ?
+        WHERE id = ?
+      `).run(
+        String(vendor_name || existing.vendor_name).trim(),
+        String(business_category || 'Consulting').trim(),
+        String(services_offered || '').trim(),
+        String(contact_name || '').trim(),
+        String(contact_email || '').trim().toLowerCase(),
+        String(phone || '').trim(),
+        String(location || '').trim(),
+        Math.max(0, Number(years_experience || 1)),
+        String(description || '').trim(),
+        id
+      );
+
+      recordAuditLog({
+        actorUserId: authUser.id,
+        actorEmail: authUser.email,
+        actorRole: authUser.role,
+        organizationCompanyId: authUser.company_id,
+        actionType: 'VENDOR_PROFILE_UPDATED',
+        entityType: 'vendor',
+        entityId: id,
+        description: `Updated vendor profile "${String(vendor_name || existing.vendor_name).trim()}".`,
+        ipAddress,
+        userAgent,
+        sessionRef: authUser.session_ref,
+        metadata: { vendorId: id },
+      });
+    })();
+
     res.json({ message: 'Vendor profile updated.' });
   });
 
   router.delete('/vendors/:id', requireAuth, requireRole('company'), (req: AuthenticatedRequest, res) => {
     const id = Number(req.params.id);
-    const existing = db.prepare('SELECT id, user_id, created_by_company_id FROM vendors WHERE id = ?').get(id) as
-      | { id: number; user_id: number | null; created_by_company_id: number | null }
+    const existing = db.prepare('SELECT id, vendor_name, user_id, created_by_company_id FROM vendors WHERE id = ?').get(id) as
+      | { id: number; vendor_name: string; user_id: number | null; created_by_company_id: number | null }
       | undefined;
     if (!existing) {
       res.status(404).json({ error: 'Vendor not found.' });
       return;
     }
-    if (existing.created_by_company_id !== req.authUser!.company_id) {
+    const authUser = req.authUser!;
+    if (existing.created_by_company_id !== authUser.company_id) {
       res.status(403).json({ error: 'Only vendors registered directly by your company can be deleted.' });
       return;
     }
-    db.prepare('DELETE FROM vendors WHERE id = ?').run(id);
+    const { ipAddress, userAgent } = extractRequestNetworkMeta(req);
+
+    db.transaction(() => {
+      db.prepare('DELETE FROM vendors WHERE id = ?').run(id);
+      recordAuditLog({
+        actorUserId: authUser.id,
+        actorEmail: authUser.email,
+        actorRole: authUser.role,
+        organizationCompanyId: authUser.company_id,
+        actionType: 'VENDOR_DELETED',
+        entityType: 'vendor',
+        entityId: id,
+        description: `Deleted company-added vendor "${existing.vendor_name}".`,
+        ipAddress,
+        userAgent,
+        sessionRef: authUser.session_ref,
+      });
+    })();
+
     res.json({ message: 'Vendor removed.' });
   });
 
@@ -1086,7 +1685,6 @@ export function createApiRouter(): express.Router {
     `).all() as Array<Record<string, unknown>>;
 
     if (req.authUser!.role === 'company') {
-      // Companies see all their own opportunities prominently (and can filter)
       rows = rows.filter((r) => r.company_id === req.authUser!.company_id);
     } else if (req.authUser!.vendor_id) {
       const myApps = db.prepare('SELECT opportunity_id, status FROM work_applications WHERE vendor_id = ?').all(req.authUser!.vendor_id) as Array<{
@@ -1116,54 +1714,115 @@ export function createApiRouter(): express.Router {
       res.status(400).json({ error: 'Title, description, and application deadline are required.' });
       return;
     }
-    const result = db.prepare(`
-      INSERT INTO work_opportunities (company_id, title, category, description, requirements, budget, deadline, status, is_demo)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 'Open', 0)
-    `).run(
-      req.authUser!.company_id,
-      String(title).trim(),
-      String(category || 'Cybersecurity & Cloud').trim(),
-      String(description).trim(),
-      String(requirements || '').trim(),
-      Math.max(0, Number(budget || 0)),
-      String(deadline).slice(0, 10)
-    );
-    res.status(201).json({ id: Number(result.lastInsertRowid), message: 'Work opportunity published.' });
+    const authUser = req.authUser!;
+    const { ipAddress, userAgent } = extractRequestNetworkMeta(req);
+    let oppId = 0;
+
+    db.transaction(() => {
+      const result = db.prepare(`
+        INSERT INTO work_opportunities (company_id, title, category, description, requirements, budget, deadline, status, is_demo)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 'Open', 0)
+      `).run(
+        authUser.company_id,
+        String(title).trim(),
+        String(category || 'Cybersecurity & Cloud').trim(),
+        String(description).trim(),
+        String(requirements || '').trim(),
+        Math.max(0, Number(budget || 0)),
+        String(deadline).slice(0, 10)
+      );
+      oppId = Number(result.lastInsertRowid);
+      recordAuditLog({
+        actorUserId: authUser.id,
+        actorEmail: authUser.email,
+        actorRole: authUser.role,
+        organizationCompanyId: authUser.company_id,
+        actionType: 'OPPORTUNITY_CREATED',
+        entityType: 'opportunity',
+        entityId: oppId,
+        description: `Published work opportunity "${String(title).trim()}" (budget $${Math.max(0, Number(budget || 0)).toLocaleString()}).`,
+        ipAddress,
+        userAgent,
+        sessionRef: authUser.session_ref,
+      });
+    })();
+
+    res.status(201).json({ id: oppId, message: 'Work opportunity published.' });
   });
 
   router.put('/opportunities/:id', requireAuth, requireRole('company'), (req: AuthenticatedRequest, res) => {
     const id = Number(req.params.id);
     const existing = db.prepare('SELECT company_id FROM work_opportunities WHERE id = ?').get(id) as { company_id: number } | undefined;
-    if (!existing || existing.company_id !== req.authUser!.company_id) {
+    const authUser = req.authUser!;
+    if (!existing || existing.company_id !== authUser.company_id) {
       res.status(403).json({ error: 'Opportunity not found or unauthorized.' });
       return;
     }
     const { title, category, description, requirements, budget, deadline, status } = req.body || {};
-    db.prepare(`
-      UPDATE work_opportunities
-      SET title = ?, category = ?, description = ?, requirements = ?, budget = ?, deadline = ?, status = ?
-      WHERE id = ?
-    `).run(
-      String(title || '').trim(),
-      String(category || 'Consulting').trim(),
-      String(description || '').trim(),
-      String(requirements || '').trim(),
-      Math.max(0, Number(budget || 0)),
-      String(deadline || '').slice(0, 10),
-      status === 'Closed' ? 'Closed' : 'Open',
-      id
-    );
+    const { ipAddress, userAgent } = extractRequestNetworkMeta(req);
+
+    db.transaction(() => {
+      db.prepare(`
+        UPDATE work_opportunities
+        SET title = ?, category = ?, description = ?, requirements = ?, budget = ?, deadline = ?, status = ?
+        WHERE id = ?
+      `).run(
+        String(title || '').trim(),
+        String(category || 'Consulting').trim(),
+        String(description || '').trim(),
+        String(requirements || '').trim(),
+        Math.max(0, Number(budget || 0)),
+        String(deadline || '').slice(0, 10),
+        status === 'Closed' ? 'Closed' : 'Open',
+        id
+      );
+      recordAuditLog({
+        actorUserId: authUser.id,
+        actorEmail: authUser.email,
+        actorRole: authUser.role,
+        organizationCompanyId: authUser.company_id,
+        actionType: 'OPPORTUNITY_UPDATED',
+        entityType: 'opportunity',
+        entityId: id,
+        description: `Updated work opportunity "${String(title || '').trim()}".`,
+        ipAddress,
+        userAgent,
+        sessionRef: authUser.session_ref,
+      });
+    })();
+
     res.json({ message: 'Opportunity updated.' });
   });
 
   router.delete('/opportunities/:id', requireAuth, requireRole('company'), (req: AuthenticatedRequest, res) => {
     const id = Number(req.params.id);
-    const existing = db.prepare('SELECT company_id FROM work_opportunities WHERE id = ?').get(id) as { company_id: number } | undefined;
-    if (!existing || existing.company_id !== req.authUser!.company_id) {
+    const existing = db.prepare('SELECT company_id, title FROM work_opportunities WHERE id = ?').get(id) as
+      | { company_id: number; title: string }
+      | undefined;
+    const authUser = req.authUser!;
+    if (!existing || existing.company_id !== authUser.company_id) {
       res.status(403).json({ error: 'Opportunity not found or unauthorized.' });
       return;
     }
-    db.prepare('DELETE FROM work_opportunities WHERE id = ?').run(id);
+    const { ipAddress, userAgent } = extractRequestNetworkMeta(req);
+
+    db.transaction(() => {
+      db.prepare('DELETE FROM work_opportunities WHERE id = ?').run(id);
+      recordAuditLog({
+        actorUserId: authUser.id,
+        actorEmail: authUser.email,
+        actorRole: authUser.role,
+        organizationCompanyId: authUser.company_id,
+        actionType: 'OPPORTUNITY_DELETED',
+        entityType: 'opportunity',
+        entityId: id,
+        description: `Deleted work opportunity "${existing.title}".`,
+        ipAddress,
+        userAgent,
+        sessionRef: authUser.session_ref,
+      });
+    })();
+
     res.json({ message: 'Opportunity deleted.' });
   });
 
@@ -1196,7 +1855,8 @@ export function createApiRouter(): express.Router {
 
   router.post('/opportunities/:id/apply', requireAuth, requireRole('vendor'), async (req: AuthenticatedRequest, res) => {
     const opportunityId = Number(req.params.id);
-    const vendorId = req.authUser!.vendor_id!;
+    const authUser = req.authUser!;
+    const vendorId = authUser.vendor_id!;
     const { proposal, expected_cost, estimated_days } = req.body || {};
 
     if (!String(proposal || '').trim() || Number(expected_cost) <= 0) {
@@ -1209,7 +1869,7 @@ export function createApiRouter(): express.Router {
       FROM work_opportunities wo
       JOIN companies c ON c.id = wo.company_id
       WHERE wo.id = ?
-    `).get(opportunityId) as { id: number; title: string; status: string; company_user_id: number; company_name: string } | undefined;
+    `).get(opportunityId) as { id: number; company_id: number; title: string; status: string; company_user_id: number; company_name: string } | undefined;
 
     if (!opp || opp.status !== 'Open') {
       res.status(400).json({ error: 'This work opportunity is no longer accepting applications.' });
@@ -1223,11 +1883,31 @@ export function createApiRouter(): express.Router {
     }
 
     const vendor = db.prepare('SELECT vendor_name FROM vendors WHERE id = ?').get(vendorId) as { vendor_name: string };
+    const { ipAddress, userAgent } = extractRequestNetworkMeta(req);
+    let appId = 0;
 
-    const appRes = db.prepare(`
-      INSERT INTO work_applications (opportunity_id, vendor_id, proposal, expected_cost, estimated_days, status, is_demo)
-      VALUES (?, ?, ?, ?, ?, 'Pending', 0)
-    `).run(opportunityId, vendorId, String(proposal).trim(), Number(expected_cost), Math.max(1, Number(estimated_days || 30)));
+    db.transaction(() => {
+      const appRes = db.prepare(`
+        INSERT INTO work_applications (opportunity_id, vendor_id, proposal, expected_cost, estimated_days, status, is_demo)
+        VALUES (?, ?, ?, ?, ?, 'Pending', 0)
+      `).run(opportunityId, vendorId, String(proposal).trim(), Number(expected_cost), Math.max(1, Number(estimated_days || 30)));
+      appId = Number(appRes.lastInsertRowid);
+
+      recordAuditLog({
+        actorUserId: authUser.id,
+        actorEmail: authUser.email,
+        actorRole: authUser.role,
+        organizationCompanyId: opp.company_id,
+        actionType: 'APPLICATION_SUBMITTED',
+        entityType: 'application',
+        entityId: appId,
+        description: `${vendor.vendor_name} applied to "${opp.title}" ($${Number(expected_cost).toLocaleString()}).`,
+        ipAddress,
+        userAgent,
+        sessionRef: authUser.session_ref,
+        metadata: { opportunityId, vendorId },
+      });
+    })();
 
     await notifyUser({
       userId: opp.company_user_id,
@@ -1240,7 +1920,7 @@ export function createApiRouter(): express.Router {
       emailBody: `Vendor ${vendor.vendor_name} submitted a proposal with expected cost $${Number(expected_cost).toLocaleString()} and estimated delivery of ${Math.max(1, Number(estimated_days || 30))} days.\n\nProposal summary: ${String(proposal).trim()}`,
     });
 
-    res.status(201).json({ id: Number(appRes.lastInsertRowid), message: 'Application submitted successfully.' });
+    res.status(201).json({ id: appId, message: 'Application submitted successfully.' });
   });
 
   router.patch('/applications/:id/decision', requireAuth, requireRole('company'), async (req: AuthenticatedRequest, res) => {
@@ -1251,6 +1931,7 @@ export function createApiRouter(): express.Router {
       return;
     }
 
+    const authUser = req.authUser!;
     const appRow = db.prepare(`
       SELECT wa.*, wo.company_id, wo.title AS opportunity_title, wo.description AS opportunity_description,
              c.company_name, c.user_id AS company_user_id,
@@ -1262,7 +1943,7 @@ export function createApiRouter(): express.Router {
       WHERE wa.id = ?
     `).get(appId) as Record<string, unknown> | undefined;
 
-    if (!appRow || appRow.company_id !== req.authUser!.company_id) {
+    if (!appRow || appRow.company_id !== authUser.company_id) {
       res.status(403).json({ error: 'Application not found or unauthorized.' });
       return;
     }
@@ -1274,13 +1955,29 @@ export function createApiRouter(): express.Router {
     let createdProjectId: number | null = null;
     const today = new Date().toISOString().slice(0, 10);
     const deadlineDate = new Date(Date.now() + Number(appRow.estimated_days || 30) * 86400000).toISOString().slice(0, 10);
+    const { ipAddress, userAgent } = extractRequestNetworkMeta(req);
 
-    const tx = db.transaction(() => {
+    db.transaction(() => {
       db.prepare(`
         UPDATE work_applications
         SET status = ?, company_notes = ?, updated_at = datetime('now')
         WHERE id = ?
       `).run(decision, String(company_notes || '').trim(), appId);
+
+      recordAuditLog({
+        actorUserId: authUser.id,
+        actorEmail: authUser.email,
+        actorRole: authUser.role,
+        organizationCompanyId: authUser.company_id,
+        actionType: decision === 'Approved' ? 'APPLICATION_APPROVED' : 'APPLICATION_REJECTED',
+        entityType: 'application',
+        entityId: appId,
+        description: `${decision} proposal from ${appRow.vendor_name} for "${appRow.opportunity_title}".`,
+        ipAddress,
+        userAgent,
+        sessionRef: authUser.session_ref,
+        metadata: { vendorId: appRow.vendor_id, opportunityId: appRow.opportunity_id },
+      });
 
       if (decision === 'Approved') {
         const projRes = db.prepare(`
@@ -1311,10 +2008,24 @@ export function createApiRouter(): express.Router {
         db.prepare(`
           INSERT INTO project_history (project_id, actor_user_id, actor_name, event_summary)
           VALUES (?, ?, ?, ?)
-        `).run(createdProjectId, req.authUser!.id, req.authUser!.full_name, `Project automatically created upon approval of ${appRow.vendor_name}'s proposal.`);
+        `).run(createdProjectId, authUser.id, authUser.full_name, `Project automatically created upon approval of ${appRow.vendor_name}'s proposal.`);
+
+        recordAuditLog({
+          actorUserId: authUser.id,
+          actorEmail: authUser.email,
+          actorRole: authUser.role,
+          organizationCompanyId: authUser.company_id,
+          actionType: 'PROJECT_CREATED',
+          entityType: 'project',
+          entityId: createdProjectId,
+          description: `Automatically created project "${appRow.opportunity_title}" assigned to ${appRow.vendor_name}.`,
+          ipAddress,
+          userAgent,
+          sessionRef: authUser.session_ref,
+          metadata: { vendorId: appRow.vendor_id, applicationId: appId },
+        });
       }
-    });
-    tx();
+    })();
 
     if (decision === 'Approved') {
       await notifyUser({
@@ -1384,6 +2095,7 @@ export function createApiRouter(): express.Router {
 
   router.patch('/projects/:id', requireAuth, async (req: AuthenticatedRequest, res) => {
     const projectId = Number(req.params.id);
+    const authUser = req.authUser!;
     const project = db.prepare(`
       SELECT p.*, c.user_id AS company_user_id, c.company_name, v.user_id AS vendor_user_id, v.vendor_name
       FROM projects p
@@ -1398,8 +2110,8 @@ export function createApiRouter(): express.Router {
     }
 
     const isAllowed =
-      (req.authUser!.role === 'company' && project.company_id === req.authUser!.company_id) ||
-      (req.authUser!.role === 'vendor' && project.vendor_id === req.authUser!.vendor_id);
+      (authUser.role === 'company' && project.company_id === authUser.company_id) ||
+      (authUser.role === 'vendor' && project.vendor_id === authUser.vendor_id);
     if (!isAllowed) {
       res.status(403).json({ error: 'Unauthorized to update this project.' });
       return;
@@ -1416,31 +2128,68 @@ export function createApiRouter(): express.Router {
         : Number(project.progress_percent);
 
     const nextDeadline =
-      req.authUser!.role === 'company' && deadline ? String(deadline).slice(0, 10) : String(project.deadline);
+      authUser.role === 'company' && deadline ? String(deadline).slice(0, 10) : String(project.deadline);
+    const { ipAddress, userAgent } = extractRequestNetworkMeta(req);
 
-    db.prepare(`
-      UPDATE projects
-      SET status = ?, progress_percent = ?, deadline = ?, updated_at = datetime('now')
-      WHERE id = ?
-    `).run(nextStatus, nextProgress, nextDeadline, projectId);
+    db.transaction(() => {
+      db.prepare(`
+        UPDATE projects
+        SET status = ?, progress_percent = ?, deadline = ?, updated_at = datetime('now')
+        WHERE id = ?
+      `).run(nextStatus, nextProgress, nextDeadline, projectId);
 
-    db.prepare(`
-      INSERT INTO project_history (project_id, actor_user_id, actor_name, event_summary)
-      VALUES (?, ?, ?, ?)
-    `).run(projectId, req.authUser!.id, req.authUser!.full_name, `Updated project status to "${nextStatus}" (${nextProgress}% complete).`);
+      db.prepare(`
+        INSERT INTO project_history (project_id, actor_user_id, actor_name, event_summary)
+        VALUES (?, ?, ?, ?)
+      `).run(projectId, authUser.id, authUser.full_name, `Updated project status to "${nextStatus}" (${nextProgress}% complete).`);
 
-    recalculateVendorRisk(Number(project.vendor_id));
+      const riskRes = recalculateVendorRisk(Number(project.vendor_id), {
+        triggerEvent: `Project "${project.title}" updated to ${nextStatus}`,
+      });
 
-    const targetUserId = req.authUser!.role === 'company' ? (project.vendor_user_id as number | null) : (project.company_user_id as number);
+      recordAuditLog({
+        actorUserId: authUser.id,
+        actorEmail: authUser.email,
+        actorRole: authUser.role,
+        organizationCompanyId: Number(project.company_id),
+        actionType: 'PROJECT_UPDATED',
+        entityType: 'project',
+        entityId: projectId,
+        description: `Updated project "${project.title}" to ${nextStatus} (${nextProgress}%).`,
+        ipAddress,
+        userAgent,
+        sessionRef: authUser.session_ref,
+        metadata: { vendorId: project.vendor_id, riskChanged: riskRes.changed, newRiskScore: riskRes.riskScore },
+      });
+
+      if (riskRes.changed) {
+        recordAuditLog({
+          actorUserId: authUser.id,
+          actorEmail: authUser.email,
+          actorRole: authUser.role,
+          organizationCompanyId: Number(project.company_id),
+          actionType: 'VENDOR_RISK_UPDATED',
+          entityType: 'vendor_risk',
+          entityId: Number(project.vendor_id),
+          description: `Vendor risk recalculated to ${riskRes.riskScore}/100 (${riskRes.riskCategory}) after project status change.`,
+          ipAddress,
+          userAgent,
+          sessionRef: authUser.session_ref,
+          metadata: { vendorId: project.vendor_id, score: riskRes.riskScore },
+        });
+      }
+    })();
+
+    const targetUserId = authUser.role === 'company' ? (project.vendor_user_id as number | null) : (project.company_user_id as number);
     await notifyUser({
       userId: targetUserId,
       title: `Project Update: ${project.title}`,
-      message: `${req.authUser!.full_name} updated "${project.title}" to ${nextStatus} (${nextProgress}%).`,
+      message: `${authUser.full_name} updated "${project.title}" to ${nextStatus} (${nextProgress}%).`,
       eventType: 'project_update',
       linkTab: 'projects',
       emailSubject: `[VendorPulse] Project Updated: ${project.title}`,
       emailHeadline: `Project "${project.title}" is now ${nextStatus}`,
-      emailBody: `${req.authUser!.full_name} updated progress to ${nextProgress}% and status to ${nextStatus}.`,
+      emailBody: `${authUser.full_name} updated progress to ${nextProgress}% and status to ${nextStatus}.`,
     });
 
     res.json({ message: 'Project updated.' });
@@ -1448,8 +2197,9 @@ export function createApiRouter(): express.Router {
 
   router.post('/projects/:id/milestones', requireAuth, (req: AuthenticatedRequest, res) => {
     const projectId = Number(req.params.id);
-    const project = db.prepare('SELECT company_id, vendor_id FROM projects WHERE id = ?').get(projectId) as
-      | { company_id: number; vendor_id: number }
+    const authUser = req.authUser!;
+    const project = db.prepare('SELECT company_id, vendor_id, title FROM projects WHERE id = ?').get(projectId) as
+      | { company_id: number; vendor_id: number; title: string }
       | undefined;
 
     if (!project) {
@@ -1457,8 +2207,8 @@ export function createApiRouter(): express.Router {
       return;
     }
     const isAllowed =
-      (req.authUser!.role === 'company' && project.company_id === req.authUser!.company_id) ||
-      (req.authUser!.role === 'vendor' && project.vendor_id === req.authUser!.vendor_id);
+      (authUser.role === 'company' && project.company_id === authUser.company_id) ||
+      (authUser.role === 'vendor' && project.vendor_id === authUser.vendor_id);
     if (!isAllowed) {
       res.status(403).json({ error: 'Unauthorized.' });
       return;
@@ -1470,29 +2220,54 @@ export function createApiRouter(): express.Router {
       return;
     }
 
-    const result = db.prepare(`
-      INSERT INTO project_milestones (project_id, title, description, due_date, is_completed)
-      VALUES (?, ?, ?, ?, 0)
-    `).run(projectId, String(title).trim(), String(description || '').trim(), String(due_date).slice(0, 10));
+    const { ipAddress, userAgent } = extractRequestNetworkMeta(req);
+    let msId = 0;
 
-    db.prepare(`
-      INSERT INTO project_history (project_id, actor_user_id, actor_name, event_summary)
-      VALUES (?, ?, ?, ?)
-    `).run(projectId, req.authUser!.id, req.authUser!.full_name, `Added milestone "${String(title).trim()}" (due ${String(due_date).slice(0, 10)}).`);
+    db.transaction(() => {
+      const result = db.prepare(`
+        INSERT INTO project_milestones (project_id, title, description, due_date, is_completed)
+        VALUES (?, ?, ?, ?, 0)
+      `).run(projectId, String(title).trim(), String(description || '').trim(), String(due_date).slice(0, 10));
+      msId = Number(result.lastInsertRowid);
 
-    recalculateVendorRisk(project.vendor_id);
-    res.status(201).json({ id: Number(result.lastInsertRowid), message: 'Milestone added.' });
+      db.prepare(`
+        INSERT INTO project_history (project_id, actor_user_id, actor_name, event_summary)
+        VALUES (?, ?, ?, ?)
+      `).run(projectId, authUser.id, authUser.full_name, `Added milestone "${String(title).trim()}" (due ${String(due_date).slice(0, 10)}).`);
+
+      recalculateVendorRisk(project.vendor_id, {
+        triggerEvent: `Milestone added to "${project.title}"`,
+      });
+
+      recordAuditLog({
+        actorUserId: authUser.id,
+        actorEmail: authUser.email,
+        actorRole: authUser.role,
+        organizationCompanyId: project.company_id,
+        actionType: 'MILESTONE_CREATED',
+        entityType: 'project',
+        entityId: projectId,
+        description: `Added milestone "${String(title).trim()}" to project "${project.title}".`,
+        ipAddress,
+        userAgent,
+        sessionRef: authUser.session_ref,
+        metadata: { vendorId: project.vendor_id, milestoneId: msId },
+      });
+    })();
+
+    res.status(201).json({ id: msId, message: 'Milestone added.' });
   });
 
   router.patch('/milestones/:milestoneId', requireAuth, (req: AuthenticatedRequest, res) => {
     const milestoneId = Number(req.params.milestoneId);
+    const authUser = req.authUser!;
     const row = db.prepare(`
-      SELECT pm.*, p.company_id, p.vendor_id, p.deadline, p.status AS project_status
+      SELECT pm.*, p.company_id, p.vendor_id, p.deadline, p.status AS project_status, p.title AS project_title
       FROM project_milestones pm
       JOIN projects p ON p.id = pm.project_id
       WHERE pm.id = ?
     `).get(milestoneId) as
-      | { id: number; project_id: number; title: string; company_id: number; vendor_id: number; deadline: string; project_status: string; is_completed: number }
+      | { id: number; project_id: number; title: string; company_id: number; vendor_id: number; deadline: string; project_status: string; project_title: string; is_completed: number }
       | undefined;
 
     if (!row) {
@@ -1500,53 +2275,76 @@ export function createApiRouter(): express.Router {
       return;
     }
     const isAllowed =
-      (req.authUser!.role === 'company' && row.company_id === req.authUser!.company_id) ||
-      (req.authUser!.role === 'vendor' && row.vendor_id === req.authUser!.vendor_id);
+      (authUser.role === 'company' && row.company_id === authUser.company_id) ||
+      (authUser.role === 'vendor' && row.vendor_id === authUser.vendor_id);
     if (!isAllowed) {
       res.status(403).json({ error: 'Unauthorized.' });
       return;
     }
 
     const nextCompleted = req.body?.is_completed ? 1 : 0;
-    db.prepare(`
-      UPDATE project_milestones
-      SET is_completed = ?, completed_at = CASE WHEN ? = 1 THEN datetime('now') ELSE NULL END
-      WHERE id = ?
-    `).run(nextCompleted, nextCompleted, milestoneId);
-
-    const stats = db.prepare(`
-      SELECT COUNT(*) AS total, SUM(is_completed) AS done
-      FROM project_milestones WHERE project_id = ?
-    `).get(row.project_id) as { total: number; done: number };
-
-    const progress = stats.total > 0 ? Math.round((stats.done / stats.total) * 100) : 0;
-    const today = new Date().toISOString().slice(0, 10);
+    const { ipAddress, userAgent } = extractRequestNetworkMeta(req);
+    let progress = 0;
     let nextProjectStatus = row.project_status;
-    if (progress === 100) {
-      nextProjectStatus = 'Completed';
-    } else if (row.deadline < today) {
-      nextProjectStatus = 'Delayed';
-    } else if (progress > 0 && row.project_status === 'Not Started') {
-      nextProjectStatus = 'In Progress';
-    } else if (progress < 100 && row.project_status === 'Completed') {
-      nextProjectStatus = 'In Progress';
-    }
 
-    db.prepare(`
-      UPDATE projects SET progress_percent = ?, status = ?, updated_at = datetime('now') WHERE id = ?
-    `).run(progress, nextProjectStatus, row.project_id);
+    db.transaction(() => {
+      db.prepare(`
+        UPDATE project_milestones
+        SET is_completed = ?, completed_at = CASE WHEN ? = 1 THEN datetime('now') ELSE NULL END
+        WHERE id = ?
+      `).run(nextCompleted, nextCompleted, milestoneId);
 
-    db.prepare(`
-      INSERT INTO project_history (project_id, actor_user_id, actor_name, event_summary)
-      VALUES (?, ?, ?, ?)
-    `).run(
-      row.project_id,
-      req.authUser!.id,
-      req.authUser!.full_name,
-      `${nextCompleted ? 'Completed' : 'Reopened'} milestone "${row.title}" (${progress}% project progress).`
-    );
+      const stats = db.prepare(`
+        SELECT COUNT(*) AS total, SUM(is_completed) AS done
+        FROM project_milestones WHERE project_id = ?
+      `).get(row.project_id) as { total: number; done: number };
 
-    recalculateVendorRisk(row.vendor_id);
+      progress = stats.total > 0 ? Math.round((stats.done / stats.total) * 100) : 0;
+      const today = new Date().toISOString().slice(0, 10);
+      if (progress === 100) {
+        nextProjectStatus = 'Completed';
+      } else if (row.deadline < today) {
+        nextProjectStatus = 'Delayed';
+      } else if (progress > 0 && row.project_status === 'Not Started') {
+        nextProjectStatus = 'In Progress';
+      } else if (progress < 100 && row.project_status === 'Completed') {
+        nextProjectStatus = 'In Progress';
+      }
+
+      db.prepare(`
+        UPDATE projects SET progress_percent = ?, status = ?, updated_at = datetime('now') WHERE id = ?
+      `).run(progress, nextProjectStatus, row.project_id);
+
+      db.prepare(`
+        INSERT INTO project_history (project_id, actor_user_id, actor_name, event_summary)
+        VALUES (?, ?, ?, ?)
+      `).run(
+        row.project_id,
+        authUser.id,
+        authUser.full_name,
+        `${nextCompleted ? 'Completed' : 'Reopened'} milestone "${row.title}" (${progress}% project progress).`
+      );
+
+      recalculateVendorRisk(row.vendor_id, {
+        triggerEvent: `Milestone "${row.title}" ${nextCompleted ? 'completed' : 'reopened'}`,
+      });
+
+      recordAuditLog({
+        actorUserId: authUser.id,
+        actorEmail: authUser.email,
+        actorRole: authUser.role,
+        organizationCompanyId: row.company_id,
+        actionType: 'MILESTONE_UPDATED',
+        entityType: 'project',
+        entityId: row.project_id,
+        description: `${nextCompleted ? 'Completed' : 'Reopened'} milestone "${row.title}" on "${row.project_title}" (${progress}% progress).`,
+        ipAddress,
+        userAgent,
+        sessionRef: authUser.session_ref,
+        metadata: { vendorId: row.vendor_id, milestoneId },
+      });
+    })();
+
     res.json({ message: 'Milestone updated.', progress_percent: progress, project_status: nextProjectStatus });
   });
 
@@ -1603,6 +2401,7 @@ export function createApiRouter(): express.Router {
   });
 
   router.post('/contracts', requireAuth, requireRole('company'), async (req: AuthenticatedRequest, res) => {
+    const authUser = req.authUser!;
     const { project_id, title, description, start_date, end_date, total_amount } = req.body || {};
     const project = db.prepare(`
       SELECT p.*, c.user_id AS company_user_id, c.company_name, v.user_id AS vendor_user_id, v.vendor_name
@@ -1610,7 +2409,7 @@ export function createApiRouter(): express.Router {
       JOIN companies c ON c.id = p.company_id
       JOIN vendors v ON v.id = p.vendor_id
       WHERE p.id = ? AND p.company_id = ?
-    `).get(Number(project_id), req.authUser!.company_id) as Record<string, unknown> | undefined;
+    `).get(Number(project_id), authUser.company_id) as Record<string, unknown> | undefined;
 
     if (!project) {
       res.status(404).json({ error: 'Selected project not found for your company.' });
@@ -1627,22 +2426,42 @@ export function createApiRouter(): express.Router {
     const in7Days = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
     const cleanEnd = String(end_date).slice(0, 10);
     const status = cleanEnd < today ? 'Expired' : cleanEnd <= in7Days ? 'Expiring Soon' : 'Active';
+    const { ipAddress, userAgent } = extractRequestNetworkMeta(req);
+    let contractId = 0;
 
-    const result = db.prepare(`
-      INSERT INTO contracts (contract_code, project_id, company_id, vendor_id, title, description, start_date, end_date, total_amount, status, is_demo)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
-    `).run(
-      contractCode,
-      project.id,
-      project.company_id,
-      project.vendor_id,
-      String(title).trim(),
-      String(description || '').trim(),
-      String(start_date).slice(0, 10),
-      cleanEnd,
-      Number(total_amount),
-      status
-    );
+    db.transaction(() => {
+      const result = db.prepare(`
+        INSERT INTO contracts (contract_code, project_id, company_id, vendor_id, title, description, start_date, end_date, total_amount, status, is_demo)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+      `).run(
+        contractCode,
+        project.id,
+        project.company_id,
+        project.vendor_id,
+        String(title).trim(),
+        String(description || '').trim(),
+        String(start_date).slice(0, 10),
+        cleanEnd,
+        Number(total_amount),
+        status
+      );
+      contractId = Number(result.lastInsertRowid);
+
+      recordAuditLog({
+        actorUserId: authUser.id,
+        actorEmail: authUser.email,
+        actorRole: authUser.role,
+        organizationCompanyId: authUser.company_id,
+        actionType: 'CONTRACT_CREATED',
+        entityType: 'contract',
+        entityId: contractCode,
+        description: `Created contract ${contractCode} ("${String(title).trim()}") with ${project.vendor_name} for $${Number(total_amount).toLocaleString()}.`,
+        ipAddress,
+        userAgent,
+        sessionRef: authUser.session_ref,
+        metadata: { contractId, vendorId: project.vendor_id, projectId: project.id },
+      });
+    })();
 
     await notifyUser({
       userId: project.company_user_id as number,
@@ -1666,7 +2485,7 @@ export function createApiRouter(): express.Router {
     });
 
     await runAutomatedExpiryChecks();
-    res.status(201).json({ id: Number(result.lastInsertRowid), contract_code: contractCode, message: 'Contract created.' });
+    res.status(201).json({ id: contractId, contract_code: contractCode, message: 'Contract created.' });
   });
 
   router.get('/payments', requireAuth, (req: AuthenticatedRequest, res) => {
@@ -1696,6 +2515,7 @@ export function createApiRouter(): express.Router {
   });
 
   router.post('/payments', requireAuth, requireRole('company'), async (req: AuthenticatedRequest, res) => {
+    const authUser = req.authUser!;
     const { contract_id, amount, payment_date, payment_method, reference_no, description } = req.body || {};
     const cleanAmount = Number(amount);
 
@@ -1706,7 +2526,7 @@ export function createApiRouter(): express.Router {
       JOIN companies comp ON comp.id = c.company_id
       JOIN vendors v ON v.id = c.vendor_id
       WHERE c.id = ? AND c.company_id = ?
-    `).get(Number(contract_id), req.authUser!.company_id) as Record<string, unknown> | undefined;
+    `).get(Number(contract_id), authUser.company_id) as Record<string, unknown> | undefined;
 
     if (!contract) {
       res.status(404).json({ error: 'Contract not found for your company.' });
@@ -1722,24 +2542,46 @@ export function createApiRouter(): express.Router {
       return;
     }
 
-    const payRes = db.prepare(`
-      INSERT INTO payments (contract_id, company_id, vendor_id, amount, payment_date, payment_method, reference_no, description, is_demo)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)
-    `).run(
-      contract.id,
-      contract.company_id,
-      contract.vendor_id,
-      cleanAmount,
-      String(payment_date || new Date().toISOString().slice(0, 10)).slice(0, 10),
-      String(payment_method || 'ACH Wire Transfer').trim(),
-      String(reference_no || `PAY-${Date.now().toString().slice(-6)}`).trim(),
-      String(description || '').trim()
-    );
-
+    const refNo = String(reference_no || `PAY-${Date.now().toString().slice(-6)}`).trim();
+    const { ipAddress, userAgent } = extractRequestNetworkMeta(req);
+    let paymentId = 0;
     const newOutstanding = Math.max(0, outstanding - cleanAmount);
-    if (newOutstanding === 0) {
-      db.prepare(`UPDATE contracts SET status = 'Completed' WHERE id = ?`).run(contract.id);
-    }
+
+    db.transaction(() => {
+      const payRes = db.prepare(`
+        INSERT INTO payments (contract_id, company_id, vendor_id, amount, payment_date, payment_method, reference_no, description, is_demo)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)
+      `).run(
+        contract.id,
+        contract.company_id,
+        contract.vendor_id,
+        cleanAmount,
+        String(payment_date || new Date().toISOString().slice(0, 10)).slice(0, 10),
+        String(payment_method || 'ACH Wire Transfer').trim(),
+        refNo,
+        String(description || '').trim()
+      );
+      paymentId = Number(payRes.lastInsertRowid);
+
+      if (newOutstanding === 0) {
+        db.prepare(`UPDATE contracts SET status = 'Completed' WHERE id = ?`).run(contract.id);
+      }
+
+      recordAuditLog({
+        actorUserId: authUser.id,
+        actorEmail: authUser.email,
+        actorRole: authUser.role,
+        organizationCompanyId: authUser.company_id,
+        actionType: 'PAYMENT_RECORDED',
+        entityType: 'payment',
+        entityId: refNo,
+        description: `Recorded $${cleanAmount.toLocaleString()} payment on contract ${contract.contract_code} to ${contract.vendor_name}.`,
+        ipAddress,
+        userAgent,
+        sessionRef: authUser.session_ref,
+        metadata: { paymentId, contractId: contract.id, vendorId: contract.vendor_id, remainingBalance: newOutstanding },
+      });
+    })();
 
     await notifyUser({
       userId: contract.company_user_id as number,
@@ -1763,7 +2605,7 @@ export function createApiRouter(): express.Router {
       emailBody: `${contract.company_name} recorded a payment of $${cleanAmount.toLocaleString()} (${String(payment_method || 'ACH Wire Transfer')}) for contract ${contract.contract_code}. Remaining balance: $${newOutstanding.toLocaleString()}.`,
     });
 
-    res.status(201).json({ id: Number(payRes.lastInsertRowid), remaining_balance: newOutstanding, message: 'Payment recorded.' });
+    res.status(201).json({ id: paymentId, remaining_balance: newOutstanding, message: 'Payment recorded.' });
   });
 
   // ==================== TWO-WAY REVIEWS & RATINGS ====================
@@ -1790,7 +2632,6 @@ export function createApiRouter(): express.Router {
       return Number(b.id) - Number(a.id);
     });
 
-    // Also include completed projects eligible for review by current user
     const isCompany = req.authUser!.role === 'company';
     const eligibleProjects = db.prepare(`
       SELECT p.id, p.title, comp.company_name, v.vendor_name
@@ -1808,6 +2649,7 @@ export function createApiRouter(): express.Router {
   });
 
   router.post('/reviews', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const authUser = req.authUser!;
     const { project_id, rating, feedback } = req.body || {};
     const cleanRating = Number(rating);
     const cleanFeedback = String(feedback || '').trim();
@@ -1834,26 +2676,48 @@ export function createApiRouter(): express.Router {
       return;
     }
 
-    const isCompanyParty = req.authUser!.role === 'company' && project.company_id === req.authUser!.company_id;
-    const isVendorParty = req.authUser!.role === 'vendor' && project.vendor_id === req.authUser!.vendor_id;
+    const isCompanyParty = authUser.role === 'company' && project.company_id === authUser.company_id;
+    const isVendorParty = authUser.role === 'vendor' && project.vendor_id === authUser.vendor_id;
     if (!isCompanyParty && !isVendorParty) {
       res.status(403).json({ error: 'You are not a party on this completed project.' });
       return;
     }
 
-    const duplicate = db.prepare('SELECT id FROM reviews WHERE project_id = ? AND reviewer_user_id = ?').get(project.id, req.authUser!.id);
+    const duplicate = db.prepare('SELECT id FROM reviews WHERE project_id = ? AND reviewer_user_id = ?').get(project.id, authUser.id);
     if (duplicate) {
       res.status(409).json({ error: 'You have already submitted a review for this project.' });
       return;
     }
 
-    const revRes = db.prepare(`
-      INSERT INTO reviews (project_id, reviewer_user_id, reviewer_role, company_id, vendor_id, rating, feedback, is_demo)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 0)
-    `).run(project.id, req.authUser!.id, req.authUser!.role, project.company_id, project.vendor_id, cleanRating, cleanFeedback);
+    const { ipAddress, userAgent } = extractRequestNetworkMeta(req);
+    let revId = 0;
 
-    // Recalculate vendor risk whenever a company reviews a vendor
-    recalculateVendorRisk(Number(project.vendor_id));
+    db.transaction(() => {
+      const revRes = db.prepare(`
+        INSERT INTO reviews (project_id, reviewer_user_id, reviewer_role, company_id, vendor_id, rating, feedback, is_demo)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 0)
+      `).run(project.id, authUser.id, authUser.role, project.company_id, project.vendor_id, cleanRating, cleanFeedback);
+      revId = Number(revRes.lastInsertRowid);
+
+      const riskRes = recalculateVendorRisk(Number(project.vendor_id), {
+        triggerEvent: `Performance Review (${cleanRating}/5) on "${project.title}"`,
+      });
+
+      recordAuditLog({
+        actorUserId: authUser.id,
+        actorEmail: authUser.email,
+        actorRole: authUser.role,
+        organizationCompanyId: Number(project.company_id),
+        actionType: 'REVIEW_SUBMITTED',
+        entityType: 'review',
+        entityId: revId,
+        description: `Submitted ${cleanRating}/5 performance review for project "${project.title}".`,
+        ipAddress,
+        userAgent,
+        sessionRef: authUser.session_ref,
+        metadata: { projectId: project.id, vendorId: project.vendor_id, riskScore: riskRes.riskScore },
+      });
+    })();
 
     const recipientUserId = isCompanyParty ? (project.vendor_user_id as number | null) : (project.company_user_id as number);
     const reviewerLabel = isCompanyParty ? String(project.company_name) : String(project.vendor_name);
@@ -1869,7 +2733,7 @@ export function createApiRouter(): express.Router {
       emailBody: `You received a ${cleanRating} out of 5 star review from ${reviewerLabel} for project "${project.title}".\n\nFeedback: "${cleanFeedback}"`,
     });
 
-    res.status(201).json({ id: Number(revRes.lastInsertRowid), message: 'Review published.' });
+    res.status(201).json({ id: revId, message: 'Review published.' });
   });
 
   // ==================== COMPLIANCE DOCUMENTS ====================
@@ -1906,41 +2770,64 @@ export function createApiRouter(): express.Router {
   });
 
   router.post('/compliance', requireAuth, requireRole('vendor'), upload.single('document_file'), async (req: AuthenticatedRequest, res) => {
+    const authUser = req.authUser!;
     const { document_name, category, expiry_date, notes } = req.body || {};
     if (!String(document_name || '').trim() || !expiry_date) {
       res.status(400).json({ error: 'Document name and expiry date are required.' });
       return;
     }
 
-    const vendorId = req.authUser!.vendor_id!;
+    const vendorId = authUser.vendor_id!;
     const today = new Date().toISOString().slice(0, 10);
     const file = req.file;
+    const { ipAddress, userAgent } = extractRequestNetworkMeta(req);
+    let docId = 0;
 
-    const result = db.prepare(`
-      INSERT INTO compliance_documents (vendor_id, document_name, category, file_path, original_filename, mime_type, file_size, upload_date, expiry_date, notes, is_demo)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
-    `).run(
-      vendorId,
-      String(document_name).trim(),
-      String(category || 'Security & Privacy').trim(),
-      file ? file.filename : '',
-      file ? file.originalname : '',
-      file ? file.mimetype : '',
-      file ? file.size : 0,
-      today,
-      String(expiry_date).slice(0, 10),
-      String(notes || '').trim()
-    );
+    db.transaction(() => {
+      const result = db.prepare(`
+        INSERT INTO compliance_documents (vendor_id, document_name, category, file_path, original_filename, mime_type, file_size, upload_date, expiry_date, notes, is_demo)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+      `).run(
+        vendorId,
+        String(document_name).trim(),
+        String(category || 'Security & Privacy').trim(),
+        file ? file.filename : '',
+        file ? file.originalname : '',
+        file ? file.mimetype : '',
+        file ? file.size : 0,
+        today,
+        String(expiry_date).slice(0, 10),
+        String(notes || '').trim()
+      );
+      docId = Number(result.lastInsertRowid);
 
-    recalculateVendorRisk(vendorId);
+      const riskRes = recalculateVendorRisk(vendorId, {
+        triggerEvent: `Compliance Document Uploaded: ${String(document_name).trim()}`,
+      });
+
+      recordAuditLog({
+        actorUserId: authUser.id,
+        actorEmail: authUser.email,
+        actorRole: authUser.role,
+        actionType: 'COMPLIANCE_DOCUMENT_UPLOADED',
+        entityType: 'compliance_document',
+        entityId: docId,
+        description: `Uploaded compliance document "${String(document_name).trim()}" (expires ${String(expiry_date).slice(0, 10)}).`,
+        ipAddress,
+        userAgent,
+        sessionRef: authUser.session_ref,
+        metadata: { vendorId, filename: file?.originalname || '', riskScore: riskRes.riskScore },
+      });
+    })();
+
     await runAutomatedExpiryChecks();
-
-    res.status(201).json({ id: Number(result.lastInsertRowid), message: 'Compliance document saved.' });
+    res.status(201).json({ id: docId, message: 'Compliance document saved.' });
   });
 
   router.put('/compliance/:id', requireAuth, requireRole('vendor'), upload.single('document_file'), async (req: AuthenticatedRequest, res) => {
     const id = Number(req.params.id);
-    const existing = db.prepare('SELECT * FROM compliance_documents WHERE id = ? AND vendor_id = ?').get(id, req.authUser!.vendor_id) as
+    const authUser = req.authUser!;
+    const existing = db.prepare('SELECT * FROM compliance_documents WHERE id = ? AND vendor_id = ?').get(id, authUser.vendor_id) as
       | { id: number; file_path: string; original_filename: string; mime_type: string; file_size: number }
       | undefined;
 
@@ -1958,34 +2845,56 @@ export function createApiRouter(): express.Router {
       }
     }
 
-    db.prepare(`
-      UPDATE compliance_documents
-      SET document_name = ?, category = ?, expiry_date = ?, notes = ?,
-          file_path = ?, original_filename = ?, mime_type = ?, file_size = ?,
-          upload_date = ?, expiry_notified = 0
-      WHERE id = ?
-    `).run(
-      String(document_name || '').trim(),
-      String(category || 'Security & Privacy').trim(),
-      String(expiry_date || '').slice(0, 10),
-      String(notes || '').trim(),
-      file ? file.filename : existing.file_path,
-      file ? file.originalname : existing.original_filename,
-      file ? file.mimetype : existing.mime_type,
-      file ? file.size : existing.file_size,
-      new Date().toISOString().slice(0, 10),
-      id
-    );
+    const { ipAddress, userAgent } = extractRequestNetworkMeta(req);
 
-    recalculateVendorRisk(req.authUser!.vendor_id!);
+    db.transaction(() => {
+      db.prepare(`
+        UPDATE compliance_documents
+        SET document_name = ?, category = ?, expiry_date = ?, notes = ?,
+            file_path = ?, original_filename = ?, mime_type = ?, file_size = ?,
+            upload_date = ?, expiry_notified = 0
+        WHERE id = ?
+      `).run(
+        String(document_name || '').trim(),
+        String(category || 'Security & Privacy').trim(),
+        String(expiry_date || '').slice(0, 10),
+        String(notes || '').trim(),
+        file ? file.filename : existing.file_path,
+        file ? file.originalname : existing.original_filename,
+        file ? file.mimetype : existing.mime_type,
+        file ? file.size : existing.file_size,
+        new Date().toISOString().slice(0, 10),
+        id
+      );
+
+      const riskRes = recalculateVendorRisk(authUser.vendor_id!, {
+        triggerEvent: `Compliance Document Renewed/Updated: ${String(document_name || '').trim()}`,
+      });
+
+      recordAuditLog({
+        actorUserId: authUser.id,
+        actorEmail: authUser.email,
+        actorRole: authUser.role,
+        actionType: 'COMPLIANCE_DOCUMENT_UPDATED',
+        entityType: 'compliance_document',
+        entityId: id,
+        description: `Updated compliance document "${String(document_name || '').trim()}" (new expiry ${String(expiry_date || '').slice(0, 10)}).`,
+        ipAddress,
+        userAgent,
+        sessionRef: authUser.session_ref,
+        metadata: { vendorId: authUser.vendor_id, riskScore: riskRes.riskScore },
+      });
+    })();
+
     await runAutomatedExpiryChecks();
     res.json({ message: 'Compliance document updated.' });
   });
 
   router.delete('/compliance/:id', requireAuth, requireRole('vendor'), (req: AuthenticatedRequest, res) => {
     const id = Number(req.params.id);
-    const existing = db.prepare('SELECT id, file_path FROM compliance_documents WHERE id = ? AND vendor_id = ?').get(id, req.authUser!.vendor_id) as
-      | { id: number; file_path: string }
+    const authUser = req.authUser!;
+    const existing = db.prepare('SELECT id, document_name, file_path FROM compliance_documents WHERE id = ? AND vendor_id = ?').get(id, authUser.vendor_id) as
+      | { id: number; document_name: string; file_path: string }
       | undefined;
     if (!existing) {
       res.status(404).json({ error: 'Compliance document not found.' });
@@ -1997,8 +2906,28 @@ export function createApiRouter(): express.Router {
         fs.unlinkSync(resolved);
       }
     }
-    db.prepare('DELETE FROM compliance_documents WHERE id = ?').run(id);
-    recalculateVendorRisk(req.authUser!.vendor_id!);
+    const { ipAddress, userAgent } = extractRequestNetworkMeta(req);
+
+    db.transaction(() => {
+      db.prepare('DELETE FROM compliance_documents WHERE id = ?').run(id);
+      recalculateVendorRisk(authUser.vendor_id!, {
+        triggerEvent: `Compliance Document Removed: ${existing.document_name}`,
+      });
+      recordAuditLog({
+        actorUserId: authUser.id,
+        actorEmail: authUser.email,
+        actorRole: authUser.role,
+        actionType: 'COMPLIANCE_DOCUMENT_DELETED',
+        entityType: 'compliance_document',
+        entityId: id,
+        description: `Removed compliance document "${existing.document_name}".`,
+        ipAddress,
+        userAgent,
+        sessionRef: authUser.session_ref,
+        metadata: { vendorId: authUser.vendor_id },
+      });
+    })();
+
     res.json({ message: 'Compliance document deleted.' });
   });
 
@@ -2049,6 +2978,7 @@ export function createApiRouter(): express.Router {
   });
 
   router.post('/incidents', requireAuth, requireRole('company'), async (req: AuthenticatedRequest, res) => {
+    const authUser = req.authUser!;
     const { vendor_id, project_id, title, description, incident_date, severity } = req.body || {};
     if (!vendor_id || !String(title || '').trim() || !String(description || '').trim()) {
       res.status(400).json({ error: 'Vendor, incident title, and description are required.' });
@@ -2063,25 +2993,48 @@ export function createApiRouter(): express.Router {
       return;
     }
 
-    const result = db.prepare(`
-      INSERT INTO incidents (company_id, vendor_id, project_id, title, description, incident_date, severity, status, is_demo)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 'Open', 0)
-    `).run(
-      req.authUser!.company_id,
-      vendor.id,
-      project_id ? Number(project_id) : null,
-      String(title).trim(),
-      String(description).trim(),
-      String(incident_date || new Date().toISOString().slice(0, 10)).slice(0, 10),
-      validSeverity
-    );
+    const { ipAddress, userAgent } = extractRequestNetworkMeta(req);
+    let incidentId = 0;
 
-    recalculateVendorRisk(vendor.id);
+    db.transaction(() => {
+      const result = db.prepare(`
+        INSERT INTO incidents (company_id, vendor_id, project_id, title, description, incident_date, severity, status, is_demo)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 'Open', 0)
+      `).run(
+        authUser.company_id,
+        vendor.id,
+        project_id ? Number(project_id) : null,
+        String(title).trim(),
+        String(description).trim(),
+        String(incident_date || new Date().toISOString().slice(0, 10)).slice(0, 10),
+        validSeverity
+      );
+      incidentId = Number(result.lastInsertRowid);
+
+      const riskRes = recalculateVendorRisk(vendor.id, {
+        triggerEvent: `${validSeverity} Incident Reported: ${String(title).trim()}`,
+      });
+
+      recordAuditLog({
+        actorUserId: authUser.id,
+        actorEmail: authUser.email,
+        actorRole: authUser.role,
+        organizationCompanyId: authUser.company_id,
+        actionType: 'INCIDENT_REPORTED',
+        entityType: 'incident',
+        entityId: incidentId,
+        description: `Reported ${validSeverity} severity incident "${String(title).trim()}" for ${vendor.vendor_name}.`,
+        ipAddress,
+        userAgent,
+        sessionRef: authUser.session_ref,
+        metadata: { vendorId: vendor.id, severity: validSeverity, newRiskScore: riskRes.riskScore },
+      });
+    })();
 
     await notifyUser({
       userId: vendor.user_id,
       title: `Incident Reported (${validSeverity})`,
-      message: `${String(title).trim()} — logged by ${req.authUser!.full_name}.`,
+      message: `${String(title).trim()} — logged by ${authUser.full_name}.`,
       eventType: 'incident_reported',
       linkTab: 'incidents',
       emailSubject: `[VendorPulse] ${validSeverity} Severity Incident Reported`,
@@ -2089,17 +3042,18 @@ export function createApiRouter(): express.Router {
       emailBody: `An incident titled "${String(title).trim()}" (${validSeverity} severity) has been reported.\n\nDetails: ${String(description).trim()}`,
     });
 
-    res.status(201).json({ id: Number(result.lastInsertRowid), message: 'Incident reported and risk score updated.' });
+    res.status(201).json({ id: incidentId, message: 'Incident reported and risk score updated.' });
   });
 
   router.patch('/incidents/:id', requireAuth, requireRole('company'), async (req: AuthenticatedRequest, res) => {
     const id = Number(req.params.id);
+    const authUser = req.authUser!;
     const existing = db.prepare(`
       SELECT i.*, v.user_id AS vendor_user_id, v.vendor_name
       FROM incidents i
       JOIN vendors v ON v.id = i.vendor_id
       WHERE i.id = ? AND i.company_id = ?
-    `).get(id, req.authUser!.company_id) as Record<string, unknown> | undefined;
+    `).get(id, authUser.company_id) as Record<string, unknown> | undefined;
 
     if (!existing) {
       res.status(404).json({ error: 'Incident not found or unauthorized.' });
@@ -2109,14 +3063,34 @@ export function createApiRouter(): express.Router {
     const { status, resolution_details, severity } = req.body || {};
     const nextStatus = ['Open', 'Under Investigation', 'Resolved'].includes(status) ? status : existing.status;
     const nextSeverity = ['Low', 'Medium', 'High', 'Critical'].includes(severity) ? severity : existing.severity;
+    const { ipAddress, userAgent } = extractRequestNetworkMeta(req);
 
-    db.prepare(`
-      UPDATE incidents
-      SET status = ?, severity = ?, resolution_details = ?, updated_at = datetime('now')
-      WHERE id = ?
-    `).run(nextStatus, nextSeverity, String(resolution_details ?? existing.resolution_details ?? '').trim(), id);
+    db.transaction(() => {
+      db.prepare(`
+        UPDATE incidents
+        SET status = ?, severity = ?, resolution_details = ?, updated_at = datetime('now')
+        WHERE id = ?
+      `).run(nextStatus, nextSeverity, String(resolution_details ?? existing.resolution_details ?? '').trim(), id);
 
-    recalculateVendorRisk(Number(existing.vendor_id));
+      const riskRes = recalculateVendorRisk(Number(existing.vendor_id), {
+        triggerEvent: `Incident "${existing.title}" updated to ${nextStatus}`,
+      });
+
+      recordAuditLog({
+        actorUserId: authUser.id,
+        actorEmail: authUser.email,
+        actorRole: authUser.role,
+        organizationCompanyId: authUser.company_id,
+        actionType: 'INCIDENT_UPDATED',
+        entityType: 'incident',
+        entityId: id,
+        description: `Updated incident "${existing.title}" to ${nextStatus} (${nextSeverity} severity).`,
+        ipAddress,
+        userAgent,
+        sessionRef: authUser.session_ref,
+        metadata: { vendorId: existing.vendor_id, status: nextStatus, newRiskScore: riskRes.riskScore },
+      });
+    })();
 
     await notifyUser({
       userId: existing.vendor_user_id as number | null,
@@ -2132,7 +3106,7 @@ export function createApiRouter(): express.Router {
     res.json({ message: 'Incident updated and risk recalculated.' });
   });
 
-  // ==================== RISK ASSESSMENTS ====================
+  // ==================== RISK ASSESSMENTS, TIMELINE & WHAT-IF SIMULATOR ====================
   router.get('/risk-assessments', requireAuth, (req: AuthenticatedRequest, res) => {
     const isVendor = req.authUser!.role === 'vendor';
     const rows = db.prepare(`
@@ -2155,12 +3129,500 @@ export function createApiRouter(): express.Router {
 
   router.post('/risk-assessments/:vendorId/recalculate', requireAuth, (req: AuthenticatedRequest, res) => {
     const vendorId = Number(req.params.vendorId);
-    if (req.authUser!.role === 'vendor' && req.authUser!.vendor_id !== vendorId) {
+    const authUser = req.authUser!;
+    if (authUser.role === 'vendor' && authUser.vendor_id !== vendorId) {
       res.status(403).json({ error: 'Unauthorized.' });
       return;
     }
-    const result = recalculateVendorRisk(vendorId);
+    const { ipAddress, userAgent } = extractRequestNetworkMeta(req);
+    let result: ReturnType<typeof recalculateVendorRisk> | null = null;
+
+    db.transaction(() => {
+      result = recalculateVendorRisk(vendorId, {
+        triggerEvent: `Manual Risk Evaluation by ${authUser.full_name}`,
+        forceRecordHistory: true,
+      });
+      recordAuditLog({
+        actorUserId: authUser.id,
+        actorEmail: authUser.email,
+        actorRole: authUser.role,
+        organizationCompanyId: authUser.company_id,
+        actionType: 'VENDOR_RISK_RECALCULATED',
+        entityType: 'vendor_risk',
+        entityId: vendorId,
+        description: `Evaluated vendor risk score: ${result.riskScore}/100 (${result.riskCategory}).`,
+        ipAddress,
+        userAgent,
+        sessionRef: authUser.session_ref,
+        metadata: { vendorId, score: result.riskScore },
+      });
+    })();
+
     res.json(result);
+  });
+
+  router.get('/risk-intelligence/timeline', requireAuth, (req: AuthenticatedRequest, res) => {
+    const authUser = req.authUser!;
+    const requestedVendorId = req.query.vendorId ? Number(req.query.vendorId) : null;
+    const vendorIdFilter = authUser.role === 'vendor' ? authUser.vendor_id : requestedVendorId;
+
+    const historyRows = db.prepare(`
+      SELECT h.*, v.vendor_name, v.business_category
+      FROM vendor_risk_history h
+      JOIN vendors v ON v.id = h.vendor_id
+      ${vendorIdFilter ? 'WHERE h.vendor_id = ?' : ''}
+      ORDER BY h.recorded_at ASC, h.id ASC
+    `).all(...(vendorIdFilter ? [vendorIdFilter] : [])) as Array<Record<string, unknown>>;
+
+    const parsedHistory = historyRows.map((h) => ({
+      ...h,
+      factors: JSON.parse(String(h.factors_json || '[]')),
+    }));
+
+    // Summarize improving vs deteriorating vendors based on earliest vs latest recorded snapshot
+    const vendorSummaries = db.prepare(`
+      SELECT v.id AS vendor_id, v.vendor_name, v.business_category, v.is_demo,
+             vra.risk_score AS current_score, vra.risk_category AS current_category,
+             (SELECT h1.risk_score FROM vendor_risk_history h1 WHERE h1.vendor_id = v.id ORDER BY h1.recorded_at ASC, h1.id ASC LIMIT 1) AS initial_score,
+             (SELECT h2.score_delta FROM vendor_risk_history h2 WHERE h2.vendor_id = v.id ORDER BY h2.recorded_at DESC, h2.id DESC LIMIT 1) AS latest_delta,
+             (SELECT h2.trigger_event FROM vendor_risk_history h2 WHERE h2.vendor_id = v.id ORDER BY h2.recorded_at DESC, h2.id DESC LIMIT 1) AS latest_trigger
+      FROM vendors v
+      LEFT JOIN vendor_risk_assessments vra ON vra.vendor_id = v.id
+      ${vendorIdFilter ? 'WHERE v.id = ?' : ''}
+      ORDER BY vra.risk_score DESC
+    `).all(...(vendorIdFilter ? [vendorIdFilter] : [])) as Array<Record<string, unknown>>;
+
+    const trends = vendorSummaries.map((s) => {
+      const current = Number(s.current_score ?? 0);
+      const initial = Number(s.initial_score ?? current);
+      const netChange = current - initial;
+      const trajectory = netChange > 0 ? 'Deteriorating' : netChange < 0 ? 'Improving' : 'Stable';
+      return {
+        ...s,
+        net_change: netChange,
+        trajectory,
+      };
+    });
+
+    res.json({
+      timeline: parsedHistory,
+      trends,
+    });
+  });
+
+  router.post('/risk-intelligence/simulate', requireAuth, requireRole('company'), (req: AuthenticatedRequest, res) => {
+    const { vendorId, scenario } = req.body || {};
+    const vId = Number(vendorId);
+    const vendor = db.prepare('SELECT id, vendor_name FROM vendors WHERE id = ?').get(vId) as
+      | { id: number; vendor_name: string }
+      | undefined;
+
+    if (!vendor) {
+      res.status(404).json({ error: 'Selected vendor not found.' });
+      return;
+    }
+
+    const simulation = simulateVendorRisk(vId, scenario || {});
+    res.json({
+      vendorName: vendor.vendor_name,
+      ...simulation,
+    });
+  });
+
+  // ==================== CORRECTIVE ACTIONS MANAGEMENT ====================
+  router.get('/corrective-actions', requireAuth, (req: AuthenticatedRequest, res) => {
+    syncOverdueCorrectiveActions();
+    const authUser = req.authUser!;
+    const isCompany = authUser.role === 'company';
+    const statusFilter = String(req.query.status || '').trim();
+
+    let rows = db.prepare(`
+      SELECT ca.*, c.company_name, v.vendor_name, v.business_category,
+             vra.risk_score, vra.risk_category
+      FROM corrective_actions ca
+      JOIN companies c ON c.id = ca.company_id
+      JOIN vendors v ON v.id = ca.vendor_id
+      LEFT JOIN vendor_risk_assessments vra ON vra.vendor_id = ca.vendor_id
+      WHERE ${isCompany ? 'ca.company_id = ?' : 'ca.vendor_id = ?'}
+      ORDER BY ca.id DESC
+    `).all(isCompany ? authUser.company_id : authUser.vendor_id) as Array<Record<string, unknown>>;
+
+    if (statusFilter && statusFilter !== 'All') {
+      rows = rows.filter((r) => r.status === statusFilter);
+    }
+
+    const enriched = rows.map((ca) => {
+      const updates = db.prepare(`
+        SELECT * FROM corrective_action_updates WHERE action_id = ? ORDER BY id DESC
+      `).all(ca.id);
+      return { ...ca, updates };
+    });
+
+    res.json(enriched);
+  });
+
+  router.post('/corrective-actions', requireAuth, requireRole('company'), async (req: AuthenticatedRequest, res) => {
+    const authUser = req.authUser!;
+    const { vendor_id, title, description, related_risk_factor, assigned_party, due_date, priority } = req.body || {};
+
+    if (!vendor_id || !String(title || '').trim() || !String(description || '').trim() || !due_date) {
+      res.status(400).json({ error: 'Vendor, title, description, and due date are required.' });
+      return;
+    }
+
+    const vendor = db.prepare('SELECT id, vendor_name, user_id FROM vendors WHERE id = ?').get(Number(vendor_id)) as
+      | { id: number; vendor_name: string; user_id: number | null }
+      | undefined;
+    if (!vendor) {
+      res.status(404).json({ error: 'Vendor not found.' });
+      return;
+    }
+
+    const cleanPriority = ['Low', 'Medium', 'High', 'Critical'].includes(priority) ? priority : 'Medium';
+    const today = new Date().toISOString().slice(0, 10);
+    const cleanDue = String(due_date).slice(0, 10);
+    const initialStatus = cleanDue < today ? 'Overdue' : 'Pending';
+    const { ipAddress, userAgent } = extractRequestNetworkMeta(req);
+    let actionId = 0;
+
+    db.transaction(() => {
+      const resInsert = db.prepare(`
+        INSERT INTO corrective_actions (
+          company_id, vendor_id, title, description, related_risk_factor, assigned_party,
+          due_date, priority, status, is_demo
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+      `).run(
+        authUser.company_id,
+        vendor.id,
+        String(title).trim(),
+        String(description).trim(),
+        String(related_risk_factor || 'Operational Risk').trim(),
+        String(assigned_party || vendor.vendor_name).trim(),
+        cleanDue,
+        cleanPriority,
+        initialStatus
+      );
+      actionId = Number(resInsert.lastInsertRowid);
+
+      db.prepare(`
+        INSERT INTO corrective_action_updates (action_id, actor_user_id, actor_name, actor_role, status_after, note)
+        VALUES (?, ?, ?, 'company', ?, ?)
+      `).run(actionId, authUser.id, authUser.full_name, initialStatus, `Corrective action created (Priority: ${cleanPriority}, Due: ${cleanDue}).`);
+
+      recordAuditLog({
+        actorUserId: authUser.id,
+        actorEmail: authUser.email,
+        actorRole: authUser.role,
+        organizationCompanyId: authUser.company_id,
+        actionType: 'CORRECTIVE_ACTION_CREATED',
+        entityType: 'corrective_action',
+        entityId: actionId,
+        description: `Assigned corrective action "${String(title).trim()}" to ${vendor.vendor_name} (${cleanPriority}).`,
+        ipAddress,
+        userAgent,
+        sessionRef: authUser.session_ref,
+        metadata: { vendorId: vendor.id, priority: cleanPriority },
+      });
+    })();
+
+    await notifyUser({
+      userId: vendor.user_id,
+      title: `New Corrective Action Assigned (${cleanPriority})`,
+      message: `"${String(title).trim()}" due by ${cleanDue}.`,
+      eventType: 'corrective_action',
+      linkTab: 'corrective',
+      emailSubject: `[VendorPulse] Corrective Action Assigned: ${String(title).trim()}`,
+      emailHeadline: `Corrective Action Required (${cleanPriority})`,
+      emailBody: `You have been assigned corrective action "${String(title).trim()}" linked to "${String(related_risk_factor || 'Operational Risk').trim()}". Due date: ${cleanDue}.\n\nDetails: ${String(description).trim()}`,
+    });
+
+    res.status(201).json({ id: actionId, message: 'Corrective action assigned.' });
+  });
+
+  router.patch(
+    '/corrective-actions/:id/vendor-update',
+    requireAuth,
+    requireRole('vendor'),
+    upload.single('evidence_file'),
+    async (req: AuthenticatedRequest, res) => {
+      const actionId = Number(req.params.id);
+      const authUser = req.authUser!;
+      const action = db.prepare(`
+        SELECT ca.*, c.user_id AS company_user_id, v.vendor_name
+        FROM corrective_actions ca
+        JOIN companies c ON c.id = ca.company_id
+        JOIN vendors v ON v.id = ca.vendor_id
+        WHERE ca.id = ? AND ca.vendor_id = ?
+      `).get(actionId, authUser.vendor_id) as Record<string, unknown> | undefined;
+
+      if (!action) {
+        res.status(404).json({ error: 'Corrective action not found.' });
+        return;
+      }
+      if (action.status === 'Completed') {
+        res.status(400).json({ error: 'Completed corrective actions cannot be modified.' });
+        return;
+      }
+
+      const { status, vendor_notes } = req.body || {};
+      const nextStatus = status === 'Submitted for Review' ? 'Submitted for Review' : 'In Progress';
+      const cleanNotes = String(vendor_notes || '').trim();
+      if (!cleanNotes && !req.file) {
+        res.status(400).json({ error: 'Provide progress notes or upload supporting evidence.' });
+        return;
+      }
+
+      const file = req.file;
+      const { ipAddress, userAgent } = extractRequestNetworkMeta(req);
+
+      db.transaction(() => {
+        db.prepare(`
+          UPDATE corrective_actions
+          SET status = ?,
+              vendor_notes = ?,
+              evidence_file_path = CASE WHEN ? != '' THEN ? ELSE evidence_file_path END,
+              evidence_original_filename = CASE WHEN ? != '' THEN ? ELSE evidence_original_filename END,
+              updated_at = datetime('now')
+          WHERE id = ?
+        `).run(
+          nextStatus,
+          cleanNotes || String(action.vendor_notes || ''),
+          file ? file.filename : '',
+          file ? file.filename : '',
+          file ? file.originalname : '',
+          file ? file.originalname : '',
+          actionId
+        );
+
+        db.prepare(`
+          INSERT INTO corrective_action_updates (action_id, actor_user_id, actor_name, actor_role, status_after, note, evidence_filename)
+          VALUES (?, ?, ?, 'vendor', ?, ?, ?)
+        `).run(
+          actionId,
+          authUser.id,
+          authUser.full_name,
+          nextStatus,
+          cleanNotes || 'Uploaded supporting evidence.',
+          file ? file.originalname : ''
+        );
+
+        recordAuditLog({
+          actorUserId: authUser.id,
+          actorEmail: authUser.email,
+          actorRole: authUser.role,
+          organizationCompanyId: Number(action.company_id),
+          actionType: 'CORRECTIVE_ACTION_UPDATED',
+          entityType: 'corrective_action',
+          entityId: actionId,
+          description: `Vendor updated corrective action "${action.title}" to ${nextStatus}.`,
+          ipAddress,
+          userAgent,
+          sessionRef: authUser.session_ref,
+          metadata: { vendorId: authUser.vendor_id, status: nextStatus },
+        });
+      })();
+
+      await notifyUser({
+        userId: action.company_user_id as number,
+        title:
+          nextStatus === 'Submitted for Review'
+            ? `Corrective Action Ready for Review`
+            : `Corrective Action Progress Update`,
+        message: `${action.vendor_name} updated "${action.title}" to ${nextStatus}.`,
+        eventType: 'corrective_action',
+        linkTab: 'corrective',
+        emailSubject: `[VendorPulse] Corrective Action Update: ${action.title}`,
+        emailHeadline: `${action.vendor_name} updated corrective action`,
+        emailBody: `Corrective action "${action.title}" is now ${nextStatus}.\n\nVendor notes: ${cleanNotes}`,
+      });
+
+      res.json({ message: `Corrective action updated to ${nextStatus}.` });
+    }
+  );
+
+  router.patch('/corrective-actions/:id/company-review', requireAuth, requireRole('company'), async (req: AuthenticatedRequest, res) => {
+    const actionId = Number(req.params.id);
+    const authUser = req.authUser!;
+    const action = db.prepare(`
+      SELECT ca.*, v.user_id AS vendor_user_id, v.vendor_name
+      FROM corrective_actions ca
+      JOIN vendors v ON v.id = ca.vendor_id
+      WHERE ca.id = ? AND ca.company_id = ?
+    `).get(actionId, authUser.company_id) as Record<string, unknown> | undefined;
+
+    if (!action) {
+      res.status(404).json({ error: 'Corrective action not found.' });
+      return;
+    }
+
+    const { decision, company_review_notes } = req.body || {};
+    if (decision !== 'Approve' && decision !== 'Reject') {
+      res.status(400).json({ error: 'Decision must be Approve or Reject.' });
+      return;
+    }
+
+    const nextStatus = decision === 'Approve' ? 'Completed' : 'In Progress';
+    const cleanNotes = String(company_review_notes || '').trim();
+    const { ipAddress, userAgent } = extractRequestNetworkMeta(req);
+    let riskAfter: ReturnType<typeof recalculateVendorRisk> | null = null;
+
+    db.transaction(() => {
+      db.prepare(`
+        UPDATE corrective_actions
+        SET status = ?,
+            company_review_notes = ?,
+            completed_at = CASE WHEN ? = 'Completed' THEN datetime('now') ELSE NULL END,
+            updated_at = datetime('now')
+        WHERE id = ?
+      `).run(nextStatus, cleanNotes, nextStatus, actionId);
+
+      db.prepare(`
+        INSERT INTO corrective_action_updates (action_id, actor_user_id, actor_name, actor_role, status_after, note)
+        VALUES (?, ?, ?, 'company', ?, ?)
+      `).run(
+        actionId,
+        authUser.id,
+        authUser.full_name,
+        nextStatus,
+        cleanNotes || (decision === 'Approve' ? 'Approved completion.' : 'Returned for additional remediation.')
+      );
+
+      // Recalculate vendor risk strictly from underlying real factors (projects, milestones, compliance, incidents)
+      riskAfter = recalculateVendorRisk(Number(action.vendor_id), {
+        triggerEvent:
+          decision === 'Approve'
+            ? `Corrective Action "${action.title}" Completed — Underlying Factors Re-evaluated`
+            : `Corrective Action "${action.title}" Returned for Remediation`,
+        forceRecordHistory: decision === 'Approve',
+      });
+
+      recordAuditLog({
+        actorUserId: authUser.id,
+        actorEmail: authUser.email,
+        actorRole: authUser.role,
+        organizationCompanyId: authUser.company_id,
+        actionType: decision === 'Approve' ? 'CORRECTIVE_ACTION_COMPLETED' : 'CORRECTIVE_ACTION_REJECTED',
+        entityType: 'corrective_action',
+        entityId: actionId,
+        description: `${decision === 'Approve' ? 'Approved completion of' : 'Returned'} corrective action "${action.title}" for ${action.vendor_name}.`,
+        ipAddress,
+        userAgent,
+        sessionRef: authUser.session_ref,
+        metadata: { vendorId: action.vendor_id, riskScoreAfter: riskAfter.riskScore },
+      });
+    })();
+
+    await notifyUser({
+      userId: action.vendor_user_id as number | null,
+      title: decision === 'Approve' ? `Corrective Action Approved` : `Corrective Action Returned`,
+      message: `"${action.title}" was ${decision === 'Approve' ? 'marked Completed' : 'returned to In Progress'}.`,
+      eventType: 'corrective_action',
+      linkTab: 'corrective',
+      emailSubject: `[VendorPulse] Corrective Action ${decision === 'Approve' ? 'Completed' : 'Returned'}: ${action.title}`,
+      emailHeadline: `Corrective Action ${decision === 'Approve' ? 'Approved' : 'Requires Additional Work'}`,
+      emailBody: `Your corrective action "${action.title}" was ${decision === 'Approve' ? 'approved and marked Completed' : 'returned to In Progress'}.${cleanNotes ? `\n\nReviewer notes: ${cleanNotes}` : ''}`,
+    });
+
+    res.json({
+      message: decision === 'Approve' ? 'Corrective action marked Completed.' : 'Corrective action returned to vendor.',
+      riskAssessment: riskAfter,
+    });
+  });
+
+  router.get('/corrective-actions/:id/evidence', requireAuth, (req: AuthenticatedRequest, res) => {
+    const id = Number(req.params.id);
+    const authUser = req.authUser!;
+    const row = db.prepare(`SELECT company_id, vendor_id, evidence_file_path, evidence_original_filename FROM corrective_actions WHERE id = ?`).get(id) as
+      | { company_id: number; vendor_id: number; evidence_file_path: string; evidence_original_filename: string }
+      | undefined;
+    if (!row || !row.evidence_file_path) {
+      res.status(404).json({ error: 'Evidence file not found.' });
+      return;
+    }
+    const allowed =
+      (authUser.role === 'company' && row.company_id === authUser.company_id) ||
+      (authUser.role === 'vendor' && row.vendor_id === authUser.vendor_id);
+    if (!allowed) {
+      res.status(403).json({ error: 'Unauthorized.' });
+      return;
+    }
+    const resolved = path.resolve(uploadsDir, row.evidence_file_path);
+    if (!resolved.startsWith(uploadsDir + path.sep) || !fs.existsSync(resolved)) {
+      res.status(404).json({ error: 'Evidence file missing from server.' });
+      return;
+    }
+    res.download(resolved, row.evidence_original_filename || 'evidence-file');
+  });
+
+  // ==================== IMMUTABLE SECURITY & AUDIT LOGS ====================
+  router.get('/audit-logs', requireAuth, (req: AuthenticatedRequest, res) => {
+    const authUser = req.authUser!;
+    const search = String(req.query.search || '').trim().toLowerCase();
+    const actionType = String(req.query.action_type || '').trim();
+    const actorFilter = String(req.query.actor || '').trim().toLowerCase();
+    const dateFrom = String(req.query.date_from || '').trim();
+    const dateTo = String(req.query.date_to || '').trim();
+    const page = Math.max(1, Number(req.query.page || 1));
+    const limit = Math.min(50, Math.max(5, Number(req.query.limit || 20)));
+
+    let allRows: Array<Record<string, unknown>>;
+    if (authUser.role === 'company') {
+      allRows = db.prepare(`
+        SELECT *
+        FROM audit_logs
+        WHERE organization_company_id = ? OR actor_user_id = ?
+        ORDER BY id DESC
+      `).all(authUser.company_id, authUser.id) as Array<Record<string, unknown>>;
+    } else {
+      // Vendors only see their own account security history and events directly targeting their vendor record
+      allRows = db.prepare(`
+        SELECT *
+        FROM audit_logs
+        WHERE actor_user_id = ?
+           OR (entity_type IN ('corrective_action', 'incident', 'vendor_risk') AND json_extract(metadata_json, '$.vendorId') = ?)
+        ORDER BY id DESC
+      `).all(authUser.id, authUser.vendor_id) as Array<Record<string, unknown>>;
+    }
+
+    const actionTypes = Array.from(new Set(allRows.map((r) => String(r.action_type)))).sort();
+
+    let filtered = allRows;
+    if (search) {
+      filtered = filtered.filter((r) =>
+        `${r.action_type} ${r.entity_type} ${r.entity_id} ${r.description} ${r.actor_email} ${r.ip_address}`
+          .toLowerCase()
+          .includes(search)
+      );
+    }
+    if (actionType && actionType !== 'All') {
+      filtered = filtered.filter((r) => r.action_type === actionType);
+    }
+    if (actorFilter) {
+      filtered = filtered.filter((r) => String(r.actor_email || '').toLowerCase().includes(actorFilter));
+    }
+    if (dateFrom) {
+      filtered = filtered.filter((r) => String(r.created_at).slice(0, 10) >= dateFrom);
+    }
+    if (dateTo) {
+      filtered = filtered.filter((r) => String(r.created_at).slice(0, 10) <= dateTo);
+    }
+
+    const total = filtered.length;
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    const safePage = Math.min(page, totalPages);
+    const items = filtered.slice((safePage - 1) * limit, safePage * limit).map((r) => ({
+      ...r,
+      metadata: JSON.parse(String(r.metadata_json || '{}')),
+    }));
+
+    res.json({
+      items,
+      total,
+      page: safePage,
+      limit,
+      totalPages,
+      actionTypes,
+    });
   });
 
   // ==================== NOTIFICATIONS ====================
