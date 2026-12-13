@@ -1,0 +1,6 @@
+{
+  "name": "VendorPulse",
+  "description": "Intelligent Vendor Risk Management Platform connecting companies and vendors with project tracking, contracts, payments, two-way reviews, compliance documents, and explainable risk scoring.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
